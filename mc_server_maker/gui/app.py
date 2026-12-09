@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QInputDialog,
@@ -39,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from mc_server_maker import APP_NAME, APP_VERSION
-from mc_server_maker.core import addons, autostart, network, paths, preflight, updater
+from mc_server_maker.core import addons, autostart, github_addons, network, paths, preflight, updater
 from mc_server_maker.core import server as srv
 from mc_server_maker.core.plugins import udp_ports
 from mc_server_maker.core.settings import AppSettings
@@ -58,7 +59,7 @@ from mc_server_maker.gui.tabs import (
 )
 from mc_server_maker.gui.tunnel_manager import TunnelManager
 from mc_server_maker.gui.theme import fit_to_screen, form_layout, set_kind
-from mc_server_maker.gui.widgets import ask, with_note
+from mc_server_maker.gui.widgets import ask, with_help, with_note
 from mc_server_maker.gui.workers import TaskDialog, any_running, run_async, wait_all
 from mc_server_maker.i18n import LANGUAGES, set_language, t
 
@@ -220,6 +221,21 @@ class PreferencesPage(QWidget):
                 "Starts this server too, so friends can join as soon as the PC is on.")))
             self.autostart.toggled.connect(self._autostart_toggled)
             self._autostart_toggled(self.autostart.isChecked())
+        # checked once, when Bartizan starts
+        self.notify_app = QCheckBox(t("Tell me when a new Bartizan version is out"))
+        self.notify_app.setChecked(settings.notify_app_updates)
+        self.notify_addons = QCheckBox(t("Tell me when installed plugins or mods have updates"))
+        self.notify_addons.setChecked(settings.notify_addon_updates)
+        form.addRow(t("Updates"), with_help(self.notify_app, t(
+            "Checked each time Bartizan starts. You can always check yourself with Check for updates below.")))
+        form.addRow("", with_help(self.notify_addons, t(
+            "Checked each time Bartizan starts, for every server: plugins and mods from Modrinth and your own "
+            "plugins from GitHub. Nothing is updated by itself; update them in the Plugins / Mods tab.")))
+        self.my_repos = QLineEdit(", ".join(settings.my_repos))
+        self.my_repos.setPlaceholderText("owner/repository")
+        form.addRow(t("My plugins"), with_help(self.my_repos, t(
+            "GitHub repositories of plugins you made, e.g. nkxwert/fh-mc. Their latest release's .jar shows up "
+            "first in Find plugins and is checked for updates. Separate several with commas."), expand=True))
         folder = QLabel(str(paths.BASE_DIR))
         folder.setWordWrap(True)
         folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -512,6 +528,7 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(tab, t(name))
         # clicking a tab blends the old page into the new one (the click comes before the switch)
         self.tabs.tabBar().tabBarClicked.connect(self._tab_clicked)
+        self.tabs.currentChanged.connect(self._tab_seen)
         self.network_tab.set_tunnel(self.tunnel)
         self.status_tab.tunnel = self.tunnel
         # the console says whether friends can join, using what the Network tab knows
@@ -676,7 +693,7 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentIndex(0)
         self.tabs.setTabVisible(idx, bool(label))
         if label:
-            self.tabs.setTabText(idx, t(label))
+            self.tabs.setTabText(idx, t(label) + ("  ●" if _addon_updates.get(self.key) else ""))
         failed = []
         try:
             self._update_header()
@@ -696,6 +713,10 @@ class MainWindow(QMainWindow):
     def _tab_clicked(self, index: int):
         if index != self.tabs.currentIndex():
             anim.crossfade(self.tabs, ms=anim.TAB)
+
+    def _tab_seen(self, _index: int):
+        if self.tabs.currentWidget() is self.addons_tab and _addon_updates.pop(self.key, None):
+            self._show_addon_dot()
 
     def _go_tab(self, tab):
         if self.tabs.currentWidget() is not tab:
@@ -788,6 +809,9 @@ class MainWindow(QMainWindow):
         changed_lang = new_lang != self.settings.language
         self.settings.theme, self.settings.language = new_theme, new_lang
         self.settings.low_resource = dlg.low_resource.isChecked()
+        self.settings.notify_app_updates = dlg.notify_app.isChecked()
+        self.settings.notify_addon_updates = dlg.notify_addons.isChecked()
+        self.settings.my_repos = github_addons.clean_repos(dlg.my_repos.text())
         self.settings.save()
         apply_low_resource(self.runner, self.settings.low_resource)
         if changed_lang:
@@ -828,6 +852,9 @@ class MainWindow(QMainWindow):
                 if manual:
                     QMessageBox.information(self, t("Updates"), t("You're on the latest version ({v}).", v=APP_VERSION))
                 return
+            if not manual and self.settings.notified_version == info.version:
+                # already offered once: a short reminder at each start until it's installed
+                tray_message(t("Bartizan {v} is out. Update it from Settings.", v=info.version))
             if manual or self.settings.notified_version != info.version:
                 self.settings.notified_version = info.version
                 self.settings.save()
@@ -838,6 +865,43 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, t("Updates"), t("Couldn't check for updates: {err}", err=msg))
 
         run_async(lambda task: updater.check(), done, fail)
+
+    def check_addon_updates(self):
+        """At start (when switched on): plugin/mod updates on every server, told in the tray and as a
+        dot on the Plugins / Mods tab. Nothing is installed by itself."""
+        from mc_server_maker.gui import browse
+
+        servers = [m for m in self.servers if addons.kind_label(m)]
+
+        def work(task):
+            found = {}
+            for m in servers:
+                try:
+                    updates, _unknown = browse.find_updates(m)
+                except Exception:  # noqa: BLE001 - offline or a service down: just no notice
+                    continue
+                if updates:
+                    found[str(m.folder)] = (m.name, [u.title for u in updates])
+            return found
+
+        def done(found):
+            _addon_updates.clear()
+            _addon_updates.update({k: len(v[1]) for k, v in found.items()})
+            win = current_window()
+            if win:
+                win._show_addon_dot()
+            if found:
+                lines = [f"{name}: {', '.join(titles[:3])}" + (" …" if len(titles) > 3 else "")
+                         for name, titles in found.values()]
+                tray_message(t("Plugin and mod updates are available") + "\n" + "\n".join(lines))
+
+        run_async(work, done, lambda _m: None)
+
+    def _show_addon_dot(self):
+        idx = self.tabs.indexOf(self.addons_tab)
+        label = addons.kind_label(self.meta) if self.meta else ""
+        if label:
+            self.tabs.setTabText(idx, t(label) + ("  ●" if _addon_updates.get(self.key) else ""))
 
     def offer_update(self, info):
         can = updater.can_self_update() and bool(info.exe_url)
@@ -1314,6 +1378,7 @@ class MainWindow(QMainWindow):
 _windows: List[MainWindow] = []  # keep windows alive
 _tray: dict = {}
 _update: dict = {"info": None}  # newest release found by the update check
+_addon_updates: dict = {}  # server folder -> number of plugin/mod updates found at start
 _quitting = {"now": False}
 _opened_ports: dict = {}  # server folder -> (TCP port, UDP ports) opened on the router at start
 
@@ -1657,8 +1722,10 @@ def main():
     if not os.environ.get("BARTIZAN_SELFTEST"):
         QTimer.singleShot(1500, lambda: current_window() and current_window().offer_install())
         QTimer.singleShot(2500, lambda: current_window() and current_window().offer_cleanup())
-    if not os.environ.get("BARTIZAN_SELFTEST") and settings.last_update_check != time.strftime("%Y-%m-%d"):
+    if not os.environ.get("BARTIZAN_SELFTEST") and settings.notify_app_updates:  # each start, not more often
         QTimer.singleShot(4000, lambda: current_window() and current_window().check_updates(manual=False))
+    if not os.environ.get("BARTIZAN_SELFTEST") and settings.notify_addon_updates:
+        QTimer.singleShot(8000, lambda: current_window() and current_window().check_addon_updates())
     if moved:
         QMessageBox.information(win, APP_NAME, t("Your servers were moved to:\n{path}", path=paths.BASE_DIR))
     if os.environ.get("BARTIZAN_SELFTEST"):

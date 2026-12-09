@@ -14,12 +14,14 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from mc_server_maker.core import modrinth, net
+from mc_server_maker.core import github_addons, modrinth, net
+from mc_server_maker.core.settings import AppSettings
 from mc_server_maker.gui import theme
 from mc_server_maker.gui.theme import fit_to_screen, set_kind
 from mc_server_maker.gui.workers import TaskDialog, run_async
@@ -58,6 +60,7 @@ class ResultCard(QFrame):
     def __init__(self, hit: modrinth.Hit, mods: bool, on_install: Callable[["ResultCard"], None]):
         super().__init__()
         self.setObjectName("Card")
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)  # a lone result stays its own height
         self.hit = hit
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 10, 0, 10)
@@ -81,7 +84,8 @@ class ResultCard(QFrame):
         if len(text) > 120:
             desc.setToolTip(text)
         col.addWidget(desc)
-        bits = [t("{n} downloads", n=short_number(hit.downloads))]
+        gh = getattr(hit, "gh", None)  # your own plugin from GitHub
+        bits = [t("Your plugin on GitHub"), f"v{gh.version}"] if gh else [t("{n} downloads", n=short_number(hit.downloads))]
         if hit.author:
             bits.append(t("by {author}", author=hit.author))
         if mods and hit.client_side == "required":
@@ -99,8 +103,9 @@ class ResultCard(QFrame):
         buttons.addWidget(self.btn)
         page = set_kind(QPushButton(t("Details")), "ghost")
         page.setMinimumWidth(96)
-        page.setToolTip(hit.page_url)
-        page.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(hit.page_url)))
+        url = gh.page_url if gh else hit.page_url
+        page.setToolTip(url)
+        page.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
         buttons.addWidget(page)
         buttons.addStretch()
         row.addLayout(buttons)
@@ -136,7 +141,7 @@ class ModrinthBrowser(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(8)
         row = QHBoxLayout()
-        self.query = QLineEdit(placeholderText=t("Search Modrinth..."))
+        self.query = QLineEdit(placeholderText=t("Search..."))
         self.query.setClearButtonEnabled(True)
         self.query.textChanged.connect(lambda: self._debounce.start())
         self.query.returnPressed.connect(self.reload)
@@ -251,6 +256,35 @@ class ModrinthBrowser(QWidget):
                 self.status.show()
 
         run_async(lambda task: modrinth.search(meta, query, sort, offset), done, fail)
+        if reset and not modrinth.is_mods(meta):
+            self._load_github(meta, query, req)
+
+    def _load_github(self, meta, query: str, req: int):
+        """Your own plugins (GitHub releases) above the Modrinth results."""
+        repos = AppSettings.load().my_repos
+
+        def work(task):
+            return [(p, github_addons.installed_jar(meta, p) is not None)
+                    for p in github_addons.search(repos, query)]
+
+        @_alive
+        def done(found):
+            if req != self._req:
+                return
+            for i, (plugin, installed) in enumerate(found):
+                hit = modrinth.Hit("gh:" + plugin.repo, "", plugin.name, plugin.description, plugin.author,
+                                   0, plugin.icon_url, "", "")
+                hit.gh = plugin
+                card = ResultCard(hit, False, self._install)
+                card.set_installed(installed)
+                self.results.insertWidget(i, card)
+                self.cards.insert(i, card)
+            if found:
+                self.status.hide()
+                self._load_icons([p.icon_url for p, _ in found if p.icon_url not in self._icons])
+
+        if repos:
+            run_async(work, done, lambda _m: None)
 
     def invalidate_installed(self):
         """Jars were added, removed or replaced: look the marks up again on the next search."""
@@ -311,7 +345,12 @@ class ModrinthBrowser(QWidget):
 
     def _install(self, card: ResultCard):
         meta, hit = self.meta, card.hit
-        dlg = TaskDialog(self, t("Install {name}", name=hit.title), lambda task: modrinth.install(meta, hit.id, task))
+        gh = getattr(hit, "gh", None)
+        if gh:
+            dlg = TaskDialog(self, t("Install {name}", name=hit.title), lambda task: [github_addons.install(
+                meta, gh, task, replace=github_addons.installed_jar(meta, gh)).name])
+        else:
+            dlg = TaskDialog(self, t("Install {name}", name=hit.title), lambda task: modrinth.install(meta, hit.id, task))
         dlg.exec()
         if not dlg.succeeded():
             return
@@ -377,8 +416,7 @@ def check_updates(parent: QWidget, meta, on_done: Callable[[], None], running: b
             return
         if not UpdatesDialog(parent, meta, updates, unknown).exec():
             return
-        dlg = TaskDialog(parent, t("Updates"),
-                         lambda task: [modrinth.apply_update(meta, u, task).name for u in updates])
+        dlg = TaskDialog(parent, t("Updates"), lambda task: [apply_update(meta, u, task).name for u in updates])
         dlg.exec()
         on_done()
         if dlg.succeeded() and running:
@@ -388,4 +426,24 @@ def check_updates(parent: QWidget, meta, on_done: Callable[[], None], running: b
         restore()
         QMessageBox.warning(parent, t("Updates"), t("Couldn't check for updates: {err}", err=msg))
 
-    run_async(lambda task: modrinth.check_updates(meta), done, fail)
+    run_async(lambda task: find_updates(meta), done, fail)
+
+
+def find_updates(meta):
+    """(updates, jars not checked): Modrinth's plus newer releases of your GitHub plugins."""
+    gh = github_addons.check_updates(meta, AppSettings.load().my_repos) if not modrinth.is_mods(meta) else []
+    try:
+        updates, unknown = modrinth.check_updates(meta)
+    except modrinth.ModrinthError:
+        if not gh:
+            raise
+        updates, unknown = [], 0
+    mine = {u.path for u in gh}
+    updates = [u for u in updates if u.path not in mine]
+    return sorted(updates + gh, key=lambda u: u.title.lower()), max(0, unknown - len(gh))
+
+
+def apply_update(meta, update, task):
+    if isinstance(update, github_addons.Update):
+        return github_addons.install(meta, update.plugin, task, replace=update.path)
+    return modrinth.apply_update(meta, update, task)

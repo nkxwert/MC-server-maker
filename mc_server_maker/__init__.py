@@ -1,4 +1,4 @@
 """Bartizan - create and manage Minecraft servers with a GUI."""
 
 APP_NAME = "Bartizan"
-APP_VERSION = "1.26.3"
+APP_VERSION = "1.27.0"

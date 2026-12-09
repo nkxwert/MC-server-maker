@@ -3,6 +3,20 @@
 Each version has an English and a Korean list. The release workflow publishes the section for the
 current version as the GitHub Release notes, and the app shows it as "What's new".
 
+## 1.27.0
+### en
+- **Your own plugins from GitHub**: plugins that aren't on Modrinth (like FHBattleRoyale from nkxwert/fh-mc) show up first in Find plugins and install from their latest GitHub release. Add your repositories in App settings → My plugins.
+- **Update notices, set in App settings** (checked once, each time Bartizan starts):
+  - New Bartizan version: on by default. Besides the one-time window, a short reminder appears in the tray at each start until you update.
+  - Plugin and mod updates: off by default. When on, all servers are checked (Modrinth and your GitHub plugins); a tray notice and a dot on the Plugins / Mods tab show where. Nothing updates by itself.
+- Check for updates in the Plugins tab also checks your GitHub plugins.
+### ko
+- **내가 만든 플러그인(GitHub)**: Modrinth에 없는 플러그인(예: nkxwert/fh-mc의 FHBattleRoyale)이 "플러그인 찾기" 맨 위에 나오고, GitHub 최신 릴리스에서 설치돼요. 저장소는 앱 설정 → 내 플러그인에서 추가해요.
+- **업데이트 알림을 앱 설정에서 정해요** (Bartizan을 켤 때마다 한 번 확인):
+  - Bartizan 새 버전: 기본 켜짐. 처음 한 번 뜨는 창 말고도, 업데이트할 때까지 켤 때마다 트레이에 짧게 알려 줘요.
+  - 플러그인·모드 업데이트: 기본 꺼짐. 켜면 모든 서버를 확인해서(Modrinth와 내 GitHub 플러그인) 트레이 알림과 플러그인 / 모드 탭의 ● 표시로 알려 줘요. 자동으로 업데이트하지는 않아요.
+- 플러그인 탭의 "업데이트 확인"도 내 GitHub 플러그인까지 확인해요.
+
 ## 1.26.3
 ### en
 - App settings open inside the main window instead of a separate pop-up: **← Back** or Cancel returns to where you were, Save applies. Picking a server in the list also leaves the settings.
