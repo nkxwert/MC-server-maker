@@ -190,6 +190,14 @@ def fetch_icons(jars: List[Path], task: Optional[Task] = None) -> Dict[Path, Pat
         except OSError:
             continue
     todo = [h for h in by_hash if not (folder / (h + ".img")).exists() and not (folder / (h + ".none")).exists()]
+    try:
+        _fetch_missing_icons(folder, todo, task)
+    except ModrinthError:
+        pass  # offline: the pictures saved earlier still show
+    return {p: folder / (h + ".img") for h, p in by_hash.items() if (folder / (h + ".img")).exists()}
+
+
+def _fetch_missing_icons(folder: Path, todo: List[str], task: Optional[Task]) -> None:
     if todo:
         found = _post("/version_files", {"hashes": todo, "algorithm": "sha1"}) or {}
         projects = {v.get("project_id") for v in found.values() if v.get("project_id")}
@@ -201,13 +209,15 @@ def fetch_icons(jars: List[Path], task: Optional[Task] = None) -> Dict[Path, Pat
             if task is not None and task.cancelled:
                 break
             url = icons.get((found.get(h) or {}).get("project_id"), "")
+            if not url:
+                (folder / (h + ".none")).write_bytes(b"")  # Modrinth has no picture: don't ask again
+                continue
             try:
-                data = net.get_bytes(url) if url else b""
-            except Exception:  # noqa: BLE001 - a picture is not worth an error
-                data = b""
-            target = folder / (h + (".img" if data else ".none"))
-            target.write_bytes(data)
-    return {p: folder / (h + ".img") for h, p in by_hash.items() if (folder / (h + ".img")).exists()}
+                data = net.get_bytes(url)
+            except Exception:  # noqa: BLE001 - a picture is not worth an error; tried again next time
+                continue
+            if data:
+                (folder / (h + ".img")).write_bytes(data)
 
 
 def _write_version(meta, version: dict, task: Task, replace: Optional[Path] = None) -> Path:

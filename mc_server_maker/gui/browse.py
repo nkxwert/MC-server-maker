@@ -124,6 +124,7 @@ class ModrinthBrowser(QWidget):
 
     def __init__(self, on_installed: Callable[[], None], is_running: Callable[[], bool]):
         super().__init__()
+        self._gh_installed = set()  # your GitHub plugins installed on this server
         self.on_installed = on_installed
         self.is_running = is_running
         self.meta = None
@@ -277,6 +278,10 @@ class ModrinthBrowser(QWidget):
                 hit.gh = plugin
                 card = ResultCard(hit, False, self._install)
                 card.set_installed(installed)
+                if installed:
+                    self._gh_installed.add(hit.id)
+                else:
+                    self._gh_installed.discard(hit.id)
                 self.results.insertWidget(i, card)
                 self.cards.insert(i, card)
             if found:
@@ -299,7 +304,7 @@ class ModrinthBrowser(QWidget):
                 self._installed = dict(found)
                 self._installed.update(dict.fromkeys(self._just_installed, True))
                 for card in self.cards:
-                    card.set_installed(card.hit.id in self._installed)
+                    card.set_installed(card.hit.id in self._installed or card.hit.id in self._gh_installed)
 
         run_async(lambda task: modrinth.installed(meta), done, lambda _m: None)
 
@@ -356,6 +361,8 @@ class ModrinthBrowser(QWidget):
             return
         card.set_installed(True)
         self._installed[hit.id] = True
+        if gh:
+            self._gh_installed.add(hit.id)
         self._just_installed.add(hit.id)
         self.on_installed()
         files = dlg.result_value or []

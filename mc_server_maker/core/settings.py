@@ -52,8 +52,11 @@ class AppSettings:
         try:
             data = json.loads(s.path.read_text(encoding="utf-8"))
             for k, default in asdict(cls()).items():
-                if isinstance(data.get(k), type(default)):
-                    setattr(s, k, data[k])
+                v = data.get(k)
+                if isinstance(v, type(default)):
+                    if isinstance(v, list):  # a hand-edited file: keep only text entries
+                        v = [x for x in v if isinstance(x, str)]
+                    setattr(s, k, v)
         except (OSError, ValueError):
             pass
         return s

@@ -62,3 +62,61 @@ class GitHubAddonsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Review127Test(unittest.TestCase):
+    def test_other_plugin_with_same_prefix_is_never_replaced(self):
+        meta = _Meta()
+        _jar(meta.folder / "plugins" / "FH-Lobby-1.0.jar", "FHLobby", "1.0")
+        p = g.Plugin("o/fh", "FH", "1.1", "FH-1.1.jar", "https://example.invalid/FH-1.1.jar")
+        self.assertIsNone(g.installed_jar(meta, p))
+        with mock.patch.object(g, "fetch", return_value=p):
+            self.assertEqual(g.check_updates(meta, ["o/fh"]), [])
+
+    def test_locked_old_jar_changes_nothing(self):
+        meta = _Meta()
+        old = meta.folder / "plugins" / "FHBattleRoyale-0.1.0.jar"
+        _jar(old, "FHBattleRoyale", "0.1.0")
+        real_replace = g.os.replace
+
+        def locked(src, dst):
+            if Path(src) == old:
+                raise PermissionError("in use")
+            return real_replace(src, dst)
+        with mock.patch.object(g.os, "replace", side_effect=locked), \
+                mock.patch.object(g.net, "download", side_effect=AssertionError("must not download")):
+            with self.assertRaises(g.GitHubError):
+                g.install(meta, _plugin("0.2.0"), replace=old)
+        self.assertEqual(sorted(p.name for p in (meta.folder / "plugins").iterdir()), ["FHBattleRoyale-0.1.0.jar"])
+
+    def test_failed_download_puts_the_old_jar_back(self):
+        meta = _Meta()
+        old = meta.folder / "plugins" / "FHBattleRoyale-0.1.0.jar"
+        _jar(old, "FHBattleRoyale", "0.1.0")
+        with mock.patch.object(g.net, "download", side_effect=g.net.NetError("offline")):
+            with self.assertRaises(g.net.NetError):
+                g.install(meta, _plugin("0.2.0"), replace=old)
+        self.assertEqual(sorted(p.name for p in (meta.folder / "plugins").iterdir()), ["FHBattleRoyale-0.1.0.jar"])
+
+    def test_trailing_zeros_are_the_same_version(self):
+        self.assertFalse(g.newer("1.0.0", "1.0"))
+        self.assertTrue(g.newer("1.0.1", "1.0"))
+
+    def test_fetch_is_cached(self):
+        g._cache.clear()
+        with mock.patch.object(g, "_fetch", return_value=_plugin()) as f:
+            g.fetch("nkxwert/fh-mc")
+            g.fetch("nkxwert/FH-MC")
+        self.assertEqual(f.call_count, 1)
+        g._cache.clear()
+
+    def test_settings_keep_only_text_repos(self):
+        import json
+        import os
+        from mc_server_maker.core import paths
+        from mc_server_maker.core.settings import AppSettings
+        d = Path(tempfile.mkdtemp())
+        with mock.patch.object(paths, "BASE_DIR", d):
+            (d / "settings.json").write_text(json.dumps({"my_repos": ["a/b", None, 3]}), encoding="utf-8")
+            self.assertEqual(AppSettings.load().my_repos, ["a/b"])
+        self.assertTrue(os.path.isdir(d))

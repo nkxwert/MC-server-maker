@@ -7,6 +7,7 @@ app settings. Public repositories only: GitHub's API is used without signing in.
 
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -75,25 +76,33 @@ def plugin_name(jar_name: str, version: str) -> str:
     return re.sub(r"[-_]v?\d[\w.+-]*$", "", stem) or stem
 
 
+_cache: dict = {}  # repo -> (time, Plugin or None): GitHub allows 60 requests an hour without signing in
+CACHE_SECONDS = 15 * 60
+
+
 def fetch(repo: str) -> Optional[Plugin]:
-    """The latest release of `repo` that has a .jar, or None."""
+    """The latest release of `repo` that has a .jar, or None (remembered for a while)."""
+    hit = _cache.get(repo.lower())
+    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    plugin = _fetch(repo)
+    _cache[repo.lower()] = (time.monotonic(), plugin)
+    return plugin
+
+
+def _fetch(repo: str) -> Optional[Plugin]:
     rel = _get(f"/repos/{repo}/releases/latest")
     jars = [a for a in (rel or {}).get("assets", []) if str(a.get("name", "")).lower().endswith(".jar")]
     if not jars:
         return None
     jar = jars[0]
     version = str(rel.get("tag_name") or rel.get("name") or "").lstrip("vV")
-    info = {}
-    try:
-        info = _get(f"/repos/{repo}") or {}
-    except GitHubError:
-        pass
-    owner = info.get("owner") or {}
+    owner = (rel.get("author") or {}) if rel.get("author", {}).get("login", "").lower() == repo.split("/")[0].lower() else {}
     return Plugin(
         repo=repo, name=plugin_name(jar["name"], version), version=version,
         jar_name=jar["name"], jar_url=jar.get("browser_download_url", ""),
-        description=info.get("description") or f"github.com/{repo}",
-        author=owner.get("login") or repo.split("/")[0], icon_url=owner.get("avatar_url") or "",
+        description=f"github.com/{repo}",
+        author=repo.split("/")[0], icon_url=owner.get("avatar_url") or f"https://github.com/{repo.split('/')[0]}.png",
         page_url=rel.get("html_url") or f"https://github.com/{repo}")
 
 
@@ -116,14 +125,22 @@ def search(repos: List[str], query: str = "") -> List[Plugin]:
 
 def installed_jar(meta, plugin: Plugin) -> Optional[Path]:
     """The installed jar of this plugin (on or off), matched by the name inside it or the file name."""
-    for a in addons.list_addons(meta):
-        if a.name.lower() == plugin.name.lower() or a.file_name.lower().startswith(plugin.name.lower() + "-"):
+    items = addons.list_addons(meta)
+    for a in items:  # the name inside the jar (plugin.yml) is what identifies a plugin
+        if a.name.lower() == plugin.name.lower():
+            return a.path
+    pattern = re.compile(re.escape(plugin.name.lower()) + r"-v?\d[\w.+-]*\.jar")
+    for a in items:  # unreadable jar: only "<name>-<version>.jar", never "<name>-Addon-1.0.jar"
+        if a.kind == "unknown" and pattern.fullmatch(a.file_name.lower()):
             return a.path
     return None
 
 
 def _version_key(v: str) -> Tuple:
-    return tuple(int(n) for n in re.findall(r"\d+", v)) or (0,)
+    key = [int(n) for n in re.findall(r"\d+", v)] or [0]
+    while len(key) > 1 and key[-1] == 0:  # 1.0.0 is 1.0
+        key.pop()
+    return tuple(key)
 
 
 def newer(new: str, old: str) -> bool:
@@ -140,17 +157,30 @@ def install(meta, plugin: Plugin, task: Optional[Task] = None, replace: Optional
     name = Path(plugin.jar_name).name
     keep_off = bool(replace) and replace.name.endswith(addons.DISABLED_SUFFIX)
     dest = folder / (name + (addons.DISABLED_SUFFIX if keep_off else ""))
+    in_use = t("{file} is in use by the running server. Stop the server, then try again.",
+               file=(replace or dest).name)
+    # a running server keeps its jars open on Windows: move the old one aside first, so a locked
+    # file changes nothing (no old + new copy left behind)
+    parked = None
+    if replace and replace.exists():
+        parked = replace.with_name(replace.name + ".bartizan-old")
+        try:
+            os.replace(replace, parked)
+        except OSError as e:
+            raise GitHubError(in_use) from e
     part = dest.with_name(dest.name + ".part")
     task.log(t("Downloading {file}...", file=name))
-    net.download(plugin.jar_url, part, task)
     try:
+        net.download(plugin.jar_url, part, task)
         os.replace(part, dest)
-        if replace and replace.resolve() != dest.resolve() and replace.exists():
-            replace.unlink()
-    except OSError as e:
+        (folder / (name + addons.DISABLED_SUFFIX) if not keep_off else folder / name).unlink(missing_ok=True)
+    except BaseException:
         part.unlink(missing_ok=True)
-        raise GitHubError(t("{file} is in use by the running server. Stop the server, then try again.",
-                            file=(replace or dest).name)) from e
+        if parked is not None:
+            os.replace(parked, replace)  # put the old one back
+        raise
+    if parked is not None:
+        parked.unlink(missing_ok=True)
     return dest
 
 

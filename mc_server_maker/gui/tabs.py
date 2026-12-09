@@ -2603,18 +2603,10 @@ class AddonsTab(ServerTab):
     def _load_icons(self):
         """Plugins have no picture in the jar: use the project's picture from Modrinth (saved,
         so it's fetched once). Cached pictures show at once, the rest when they arrive."""
-        need = [c for c in self._cards() if c and not c.has_icon]
-        later = []
-        for c in need:
-            f = modrinth.cached_icon(c.addon.path)
-            pix = QPixmap(str(f)) if f else QPixmap()
-            if not pix.isNull():
-                c.set_icon(pix)
-            else:
-                later.append(c.addon.path)
+        later = [c.addon.path for c in self._cards() if c and not c.has_icon]
         if not later:
             return
-        key = self.key
+        key = self.key  # hashing the jars (to find saved pictures) happens off the UI thread too
 
         def got(found):
             if key != self.key:
