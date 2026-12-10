@@ -48,6 +48,7 @@ from mc_server_maker.gui import anim, theme
 from mc_server_maker.gui.anim import FadeInDialog
 from mc_server_maker.gui.create_dialog import CreateServerDialog
 from mc_server_maker.gui.runner import RUNNING, STARTING, STOPPED, STOPPING, ServerRunner
+from mc_server_maker.gui import tabs as tabs_mod
 from mc_server_maker.gui.tabs import (
     AddonsTab,
     ConsoleTab,
@@ -823,6 +824,7 @@ class MainWindow(QMainWindow):
             set_language(new_lang)  # before theme.apply: the font depends on the language
             install_qt_translation(QApplication.instance(), new_lang)
         theme.apply(QApplication.instance(), new_theme)
+        tabs_mod._formats.clear()  # cached line colors belong to the old theme
         self.console_tab.refresh()  # log lines carry their colors: draw them again in the new theme
         self._close_preferences()
         if changed_lang:
@@ -1461,6 +1463,16 @@ class MainWindow(QMainWindow):
             # minimized: the window stays "visible" to Qt, so pause the live updates by hand
             for tab in (self.console_tab, self.status_tab):
                 tab.set_paused(self.isMinimized())
+            self.runner.set_background(self.isMinimized())
+
+    def hideEvent(self, event):  # to the tray: servers' output is collected less often
+        super().hideEvent(event)
+        if not self._replaced:
+            self.runner.set_background(True)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.runner.set_background(self.isMinimized())
 
     def _detach(self):
         self.runner.state_changed.disconnect(self._on_state_changed)

@@ -119,7 +119,10 @@ class TunnelManager(QObject):
             self._polling = False
             if proc is not self.proc:
                 return  # stopped or restarted meanwhile
+            same = tunnels == self.tunnels
             self.tunnels = tunnels
+            if self.address:  # found: the list rarely changes, ask less often
+                self._poll.setInterval(90_000)
             addr = tunnel.java_address(tunnels, self.server_port)
             known = {x.address for x in tunnels}
             manual = getattr(self.settings, "tunnel_address_manual", False) and self.address
@@ -127,7 +130,7 @@ class TunnelManager(QObject):
                 self.set_address(addr)
             if self.state in (STARTING, WAITING_CLAIM):
                 self._set(RUNNING)
-            else:
+            elif not same:
                 self.changed.emit()  # e.g. "add a tunnel" hint changed
 
         def fail(msg):

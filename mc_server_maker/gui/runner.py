@@ -57,6 +57,8 @@ class ServerRunner(QObject):
         self.pending: Set[str] = set()  # servers whose Start waits for the internet check
         self.busy: Set[str] = set()  # servers whose files are being changed (world import, upgrade...)
         self._killed: Set[str] = set()
+        self._drains: Dict[str, QTimer] = {}
+        self.background = False  # window hidden or minimized: output is collected less often
         self.exits: Dict[str, str] = {}  # how the last run ended: stopped / killed / crash
         self.run_log: Dict[str, Deque[str]] = {}  # this run's lines only (the crash helper reads them)
         self.quitting = False  # the app is closing: nothing starts again
@@ -198,7 +200,13 @@ class ServerRunner(QObject):
         proc.setArguments(cmd[1:])
         proc.setWorkingDirectory(key)
         proc.setProcessChannelMode(QProcess.MergedChannels)
-        proc.readyReadStandardOutput.connect(lambda: self._read(key, proc))
+        # output is collected on a timer, not on every chunk: a chatty server would otherwise wake
+        # the app hundreds of times a second (slower still while the window is hidden)
+        drain = QTimer(proc)
+        drain.setInterval(self.DRAIN_HIDDEN_MS if self.background else self.DRAIN_MS)
+        drain.timeout.connect(lambda: proc.bytesAvailable() and self._read(key, proc))
+        drain.start()
+        self._drains[key] = drain
         proc.finished.connect(lambda code, _status: self._finished(key, code))
         proc.errorOccurred.connect(lambda err: self._error(key, proc, err))
         proc.started.connect(lambda: self._started(key, proc))
@@ -234,6 +242,12 @@ class ServerRunner(QObject):
             pass
 
     def _finished(self, key: str, code: int):
+        proc = self.procs.get(key)
+        if proc is not None and proc.bytesAvailable():
+            self._read(key, proc)  # what it printed last (the reason it stopped)
+        drain = self._drains.pop(key, None)
+        if drain is not None:
+            drain.stop()
         rest = self._partial.pop(key, "")
         if rest:
             self._emit_line(key, ANSI_RE.sub("", rest.rstrip("\r")))
@@ -272,6 +286,9 @@ class ServerRunner(QObject):
     def send(self, key: str, command: str) -> bool:
         if not self.is_running(key):
             return False
+        proc = self.procs[key]
+        if proc.bytesAvailable():
+            self._read(key, proc)  # earlier output first, so the console stays in order
         self._emit_line(key, "> " + command)
         self.procs[key].write((command + "\n").encode("utf-8"))
         return True
@@ -298,6 +315,20 @@ class ServerRunner(QObject):
     def _check_stopped(self, key: str, proc) -> None:
         if self.procs.get(key) is proc and self.is_running(key) and self.state(key) == STOPPING:
             self.stop_slow.emit(key)
+
+    DRAIN_MS = 150
+    DRAIN_HIDDEN_MS = 1000
+
+    def set_background(self, hidden: bool) -> None:
+        """The window was hidden / minimized (or shown again): read servers' output less often."""
+        if hidden == self.background:
+            return
+        self.background = hidden
+        for key, drain in self._drains.items():
+            drain.setInterval(self.DRAIN_HIDDEN_MS if hidden else self.DRAIN_MS)
+            proc = self.procs.get(key)
+            if not hidden and proc is not None and proc.bytesAvailable():
+                self._read(key, proc)  # catch up at once when it's shown
 
     def restart(self, key: str, start_again) -> None:
         """Save and stop, then call start_again() once the server has really stopped."""

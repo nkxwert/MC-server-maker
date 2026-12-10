@@ -235,15 +235,22 @@ _CONSOLE_RULES = [
 ]
 
 
+_formats: dict = {}  # (color, bold) -> format: a few kinds of lines, not one format per line
+
+
 def _line_format(line: str) -> QTextCharFormat:
-    fmt = QTextCharFormat()
-    fmt.setForeground(QColor(theme.C["console_text"]))
+    key = (theme.C["console_text"], False)
     for pattern, color, bold in _CONSOLE_RULES:
         if pattern.search(line):
-            fmt.setForeground(QColor(theme.C.get(color, color)))  # the console follows the theme
-            if bold:
-                fmt.setFontWeight(QFont.Bold)
+            key = (theme.C.get(color, color), bold)  # the console follows the theme
             break
+    fmt = _formats.get(key)
+    if fmt is None:
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(key[0]))
+        if key[1]:
+            fmt.setFontWeight(QFont.Bold)
+        _formats[key] = fmt
     return fmt
 
 
@@ -356,7 +363,11 @@ class ConsoleTab(ServerTab):
         self.search = QLineEdit(placeholderText=t("Search the log"))
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(240)
-        self.search.textChanged.connect(lambda _t: self._filter_changed())
+        self._search_wait = QTimer(self)  # redraw once typing pauses, not on every key
+        self._search_wait.setSingleShot(True)
+        self._search_wait.setInterval(250)
+        self._search_wait.timeout.connect(self._filter_changed)
+        self.search.textChanged.connect(lambda _t: self._search_wait.start())
         frow.addWidget(self.search)
         self.filter_group = QButtonGroup(self)
         for i, label in enumerate((t("All"), t("Warnings"), t("Errors only"))):
@@ -415,6 +426,7 @@ class ConsoleTab(ServerTab):
         side.addWidget(self._rule())
         v = stat(t("Uptime"))
         self.uptime = QLabel("-")
+        self.uptime.setFixedSize(150, 30)  # ticks every second: a fixed size keeps it from re-laying out the window
         self.uptime.setObjectName("Big")
         v.addWidget(self.uptime)
         side.addWidget(self._rule())
@@ -422,6 +434,7 @@ class ConsoleTab(ServerTab):
         self.total_uptime = QLabel("-")
         self.total_uptime.setObjectName("Big")
         self.total_uptime.setWordWrap(True)
+        self.total_uptime.setFixedSize(150, 58)  # two lines, e.g. "123시간 45분"
         self.total_uptime.setToolTip(t("All the time this server has been running, across every start."))
         v.addWidget(self.total_uptime)
         side.addStretch()  # numbers stay together at the top
@@ -493,10 +506,16 @@ class ConsoleTab(ServerTab):
         try:
             if clear:
                 self.view.clear()
-            cursor = QTextCursor(self.view.document())
+            doc = self.view.document()
+            cursor = QTextCursor(doc)
             cursor.beginEditBlock()
+            cursor.movePosition(QTextCursor.End)  # once per batch, not once per line
+            first = doc.isEmpty()
             for ln in lines:
-                self._insert(cursor, ln)
+                if not first:
+                    cursor.insertBlock()
+                first = False
+                cursor.insertText(ln, _line_format(ln))
             cursor.endEditBlock()
         finally:
             self.view.setUpdatesEnabled(True)
@@ -623,12 +642,6 @@ class ConsoleTab(ServerTab):
     def hideEvent(self, event):
         super().hideEvent(event)
         self._uptime_timer.stop()
-
-    def _insert(self, cursor: QTextCursor, line: str):
-        cursor.movePosition(QTextCursor.End)
-        if not self.view.document().isEmpty():
-            cursor.insertBlock()
-        cursor.insertText(line, _line_format(line))
 
     def _on_line(self, key: str, line: str):
         if key != self.key:
@@ -2468,6 +2481,7 @@ class AddonsTab(ServerTab):
     """Plugins (Paper/Purpur) or mods (Fabric/NeoForge/Forge). Hidden for Vanilla."""
 
     def __init__(self, runner, on_changed):
+        self._stale = False
         super().__init__(runner, on_changed)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 14, 24, 16)
@@ -2568,8 +2582,15 @@ class AddonsTab(ServerTab):
         if self.meta:
             browse.check_updates(self, self.meta, self.refresh, self.running, self.btn_updates)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._stale:
+            self.refresh()
+
     def refresh(self):
-        if not self.meta or not self.label():
+        # reading every jar is wasted work while another tab is open: do it when this one is shown
+        self._stale = not self.isVisible()
+        if self._stale or not self.meta or not self.label():
             return
         plugin = self.label() == "Plugins"
         self.btn_installed.setText(t("Installed plugins") if plugin else t("Installed mods"))
@@ -3295,7 +3316,13 @@ class UpgradeSection(ServerTab):
             self.software.blockSignals(True)  # a new server (or after a switch): start from its own software
             self.software.setCurrentIndex(max(0, self.software.findData(m.software)))
             self.software.blockSignals(False)
-            self._reload()
+            if self.isVisible():
+                self._reload()
+            # else: the version list is fetched from the internet when this section is shown
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
 
     def _target(self) -> str:
         return self.software.currentData() or (self.meta.software if self.meta else "")

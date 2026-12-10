@@ -7,7 +7,7 @@ import json
 import re
 import shutil
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -95,8 +95,26 @@ def _manifest_version(z: zipfile.ZipFile) -> str:
     return m.group(1).strip() if m else ""
 
 
+_info_cache: dict = {}
+
+
 def read_info(path: Path) -> Addon:
+    """Opening every jar each time the list is shown is slow: remember it until the file changes."""
     path = Path(path)
+    try:
+        st = path.stat()
+        key = (str(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return _read_info(path)
+    hit = _info_cache.get(key)
+    if hit is None:
+        if len(_info_cache) > 500:
+            _info_cache.clear()
+        hit = _info_cache[key] = _read_info(path)
+    return replace(hit, authors=list(hit.authors))
+
+
+def _read_info(path: Path) -> Addon:
     enabled = not path.name.endswith(DISABLED_SUFFIX)
     base = path.name[: -len(DISABLED_SUFFIX)] if not enabled else path.name
     info = Addon(path=path, name=base[:-4] if base.lower().endswith(".jar") else base, enabled=enabled)

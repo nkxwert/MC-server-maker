@@ -3,6 +3,20 @@
 Each version has an English and a Korean list. The release workflow publishes the section for the
 current version as the GitHub Release notes, and the app shows it as "What's new".
 
+## 1.28.1
+### en
+- Fixed: the whitelist turned itself on. Minecraft 26.x treats a missing white-list setting as "on"; new servers now write "off", and existing servers with an empty whitelist are switched back to off once when started.
+- Bartizan uses much less CPU while servers run: server output is collected in batches (about 65% less work when a server prints a lot), and only once a second while the window is minimized or in the tray. The console redraws and searches faster, and the uptime clock no longer re-lays out the window every second.
+- The playit.gg tunnel is checked every 90 seconds once its address is known (was every 10 seconds).
+- The Plugins tab reads jar files only when it's shown and remembers them until they change; the update version list is downloaded only when that section is opened.
+- Shared server files: two servers of the same version starting at the same time, "&" in the data path in start.bat, plugin libraries being removed, leftover files after updating, and cleanup when a server's settings couldn't be read are all fixed.
+### ko
+- 고침: 화이트리스트가 저절로 켜지던 문제. 마인크래프트 26.x는 화이트리스트 설정이 없으면 "켜짐"으로 봐요. 이제 새 서버는 "꺼짐"을 적어 두고, 기존 서버도 화이트리스트가 비어 있으면 켤 때 한 번 꺼짐으로 돌려놔요.
+- 서버를 돌리는 동안 Bartizan이 CPU를 훨씬 덜 써요: 서버 출력을 모아서 처리하고(출력이 많을 때 약 65% 덜 씀), 창을 최소화하거나 트레이에 있을 땐 1초에 한 번만 읽어요. 콘솔 다시 그리기·검색이 빨라졌고, 가동 시간 시계가 매초 창 배치를 다시 계산하지 않아요.
+- playit.gg 터널 주소를 찾은 뒤에는 90초마다만 확인해요 (예전 10초).
+- 플러그인 탭은 보일 때만 jar를 읽고, 파일이 바뀔 때까지 기억해요. 업데이트 버전 목록도 그 화면을 열 때만 받아요.
+- 공용 서버 파일: 같은 버전 서버 두 개를 동시에 켤 때, 데이터 경로에 "&"가 있을 때 start.bat, 플러그인 라이브러리가 지워지던 문제, 업데이트 후 남는 파일, 서버 설정을 못 읽었을 때 정리 문제를 고쳤어요.
+
 ## 1.28.0
 ### en
 - **Much less download and disk space per server**: Paper, Purpur and Vanilla servers of the same version now share one copy of the server jar and the game files it unpacks (about 217 MB for Paper 26.3). A second server of the same version downloads nothing and takes about 7 MB plus its world, instead of about 115 MB of downloads and 224 MB on disk each.

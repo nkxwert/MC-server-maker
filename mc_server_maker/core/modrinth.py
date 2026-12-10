@@ -6,6 +6,7 @@ from Modrinth are recognized too.
 """
 
 import hashlib
+import os
 import json
 import re
 import urllib.parse
@@ -140,7 +141,21 @@ def _safe_name(name: str) -> str:
     return name
 
 
+_sha1_cache: dict = {}
+
+
 def sha1_of(path: Path) -> str:
+    """Remembered until the file changes (update checks hash every jar)."""
+    st = os.stat(path)
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _sha1_cache:
+        if len(_sha1_cache) > 500:
+            _sha1_cache.clear()
+        _sha1_cache[key] = _sha1_file(path)
+    return _sha1_cache[key]
+
+
+def _sha1_file(path: Path) -> str:
     h = hashlib.sha1()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
