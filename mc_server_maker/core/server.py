@@ -9,7 +9,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from mc_server_maker.core import java as javamod
 from mc_server_maker.core import paths, versions
@@ -250,6 +250,10 @@ def launch_args(meta: ServerMeta, windows: Optional[bool] = None) -> List[str]:
     launch = meta.launch or {"type": "jar", "jar": "server.jar"}
     if launch["type"] == "args":
         args.append("@" + (launch["win"] if windows else launch["unix"]))
+    elif launch["type"] == "shared":
+        folder = paths.SHARED_DIR / launch["dir"]
+        # the files the jar unpacks (Mojang's server, libraries) go to the shared folder, once
+        args += [f"-DbundlerRepoDir={folder}", "-jar", str(folder / launch["jar"])]
     else:
         args += ["-jar", launch["jar"]]
     args.append("nogui")
@@ -263,8 +267,11 @@ def launch_command(meta: ServerMeta) -> List[str]:
 def write_start_scripts(meta: ServerMeta) -> None:
     """Write start.bat / start.sh so the server can run without this app."""
     java = meta.java_path or "java"
-    win_args = " ".join(launch_args(meta, windows=True))
-    unix_args = " ".join(launch_args(meta, windows=False))
+
+    def quoted(args):  # shared jars live under the data folder: its path can have spaces
+        return " ".join(f'"{a}"' if " " in a else a for a in args)
+    win_args = quoted(launch_args(meta, windows=True))
+    unix_args = quoted(launch_args(meta, windows=False))
     (meta.folder / "start.bat").write_text(
         # chcp 65001: cmd reads .bat files in the OEM code page, which garbles e.g. a Korean Java path
         f'@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\n"{java}" {win_args}\r\npause\r\n', encoding="utf-8"
@@ -272,6 +279,101 @@ def write_start_scripts(meta: ServerMeta) -> None:
     sh = meta.folder / "start.sh"
     sh.write_text(f'#!/usr/bin/env sh\ncd "$(dirname "$0")"\nexec "{java}" {unix_args}\n', encoding="utf-8")
     sh.chmod(0o755)
+
+
+# ------------------------------------------------------------- shared files
+
+
+SHARED_TYPES = ("paper", "purpur", "vanilla")  # jars that can unpack into a shared folder
+DUPLICATE_DIRS = ("cache", "libraries", "versions")  # what those jars unpacked per server before
+
+
+def shared_jar_missing(meta: ServerMeta) -> bool:
+    launch = meta.launch or {}
+    return launch.get("type") == "shared" and not (paths.SHARED_DIR / launch["dir"] / launch["jar"]).exists()
+
+
+def restore_shared_jar(meta: ServerMeta, task: Optional[Task] = None) -> None:
+    """The shared jar is gone (deleted, or the server came from another PC): download it again."""
+    task = task or Task()
+    result = get_provider(meta.software).install(meta.folder, meta.mc_version, None, task)
+    meta.launch, meta.build = result["launch"], result.get("build", meta.build)
+    meta.save()
+    write_start_scripts(meta)
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    for f in path.rglob("*"):
+        try:
+            if f.is_file():
+                total += f.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def duplicate_files(metas: List[ServerMeta]) -> Tuple[List[ServerMeta], int]:
+    """Servers that still carry their own copy of the jar and its unpacked files, and how many
+    bytes moving them to the shared folder frees."""
+    found, size = [], 0
+    for m in metas:
+        launch = m.launch or {"type": "jar", "jar": "server.jar"}
+        if m.software not in SHARED_TYPES or launch.get("type") != "jar":
+            continue
+        own = [m.folder / launch["jar"]] + [m.folder / d for d in DUPLICATE_DIRS]
+        n = sum(_dir_size(p) if p.is_dir() else (p.stat().st_size if p.exists() else 0) for p in own)
+        if n:
+            found.append(m)
+            size += n
+    return found, size
+
+
+def move_to_shared(meta: ServerMeta) -> None:
+    """Use the shared folder from now on (the server must be stopped): its jar moves there (or a
+    copy already there is used), and its own unpacked files go; the shared folder gets them again
+    on the next start if it doesn't have them yet."""
+    launch = meta.launch or {"type": "jar", "jar": "server.jar"}
+    jar = meta.folder / launch.get("jar", "server.jar")
+    if meta.software not in SHARED_TYPES or launch.get("type") != "jar" or not jar.exists():
+        return
+    key = f"{meta.software}-{meta.mc_version}{'-' + meta.build if meta.build else ''}"
+    folder = paths.SHARED_DIR / key
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{key}.jar"
+    if target.exists():
+        jar.unlink()
+    else:
+        shutil.move(str(jar), str(target))
+    meta.launch = {"type": "shared", "dir": key, "jar": target.name}
+    meta.save()
+    write_start_scripts(meta)
+    for d in DUPLICATE_DIRS:
+        shutil.rmtree(meta.folder / d, ignore_errors=True)
+
+
+def remove_unused_shared(metas: List[ServerMeta]) -> int:
+    """Shared versions no server uses any more (after updates): deleted. Returns bytes freed."""
+    shared = [m.launch for m in metas if (m.launch or {}).get("type") == "shared"]
+    used = {launch["dir"] for launch in shared}
+    jars = {(launch["dir"], launch["jar"]) for launch in shared}
+    freed = 0
+    if paths.SHARED_DIR.is_dir():
+        for d in paths.SHARED_DIR.iterdir():
+            if not d.is_dir():
+                continue
+            if d.name not in used:
+                freed += _dir_size(d)
+                shutil.rmtree(d, ignore_errors=True)
+                continue
+            for jar in d.glob("*.jar"):  # an older build of a version still in use
+                if (d.name, jar.name) not in jars:
+                    try:
+                        freed += jar.stat().st_size
+                        jar.unlink()
+                    except OSError:
+                        pass
+    return freed
 
 
 # ------------------------------------------------------------------ Java
@@ -435,6 +537,10 @@ def upgrade_server(
             task.log(t("Could not update Geyser: {err} (retry from Settings)", err=e))
     task.log(t("Done! {name} {v} starts with your world next time.", name=provider.name, v=new_version) if switching
              else t("Upgrade complete! The world is converted to the new version on next start."))
+    try:  # the old version's shared files, if no other server uses them any more
+        remove_unused_shared(list_servers())
+    except OSError:
+        pass
     return meta
 
 

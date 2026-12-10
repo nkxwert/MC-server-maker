@@ -36,6 +36,7 @@ class AppSettings:
     notes_seen_version: str = ""  # newest version whose "What's new" was shown (never again, never older)
     autostart_server: str = ""  # server folder to start when Windows starts the app
     old_exes_checked: bool = False  # the installed app looked once for old downloaded Bartizan EXEs
+    shared_offered: bool = False  # asked once to move existing servers' jars to the shared folder
     notify_app_updates: bool = True  # look for a new Bartizan when the app starts
     notify_addon_updates: bool = False  # look for plugin/mod updates when the app starts
     my_repos: list = field(default_factory=lambda: ["nkxwert/fh-mc"])  # your plugins on GitHub

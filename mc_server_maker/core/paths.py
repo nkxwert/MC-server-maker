@@ -53,6 +53,7 @@ def documents_dir() -> Path:
 BASE_DIR = Path(os.environ.get("MCSM_HOME") or documents_dir() / DATA_FOLDER_NAME)
 SERVERS_DIR = BASE_DIR / "servers"
 RUNTIME_DIR = BASE_DIR / "runtime"
+SHARED_DIR = BASE_DIR / "shared"  # server jars and their unpacked files, one copy per version for all servers
 
 _LEGACY_ITEMS = ("servers", "runtime", "settings.json")
 

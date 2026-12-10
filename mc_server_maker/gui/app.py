@@ -236,6 +236,10 @@ class PreferencesPage(QWidget):
         form.addRow(t("My plugins"), with_help(self.my_repos, t(
             "GitHub repositories of plugins you made, e.g. nkxwert/fh-mc. Their latest release's .jar shows up "
             "first in Find plugins and is checked for updates. Separate several with commas."), expand=True))
+        self.free_space = QPushButton(t("Free up space..."))
+        form.addRow(t("Server files"), with_help(self.free_space, t(
+            "Servers of the same version share one copy of the server files. This moves older servers "
+            "that still keep their own copy, and removes copies no server uses.")))
         folder = QLabel(str(paths.BASE_DIR))
         folder.setWordWrap(True)
         folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -782,6 +786,7 @@ class MainWindow(QMainWindow):
             self._prefs_page.deleteLater()
         page = PreferencesPage(self.settings, lambda: self.check_updates(manual=True), self.servers,
                                on_save=self._save_preferences, on_close=self._close_preferences)
+        page.free_space.clicked.connect(lambda: self.clean_duplicates(ask_first=False))
         self._prefs_page = page
         self.stack.addWidget(page)
         theme.flatten_groups(page)
@@ -960,6 +965,62 @@ class MainWindow(QMainWindow):
         run_async(lambda task: updater.check(current="0"), got,
                   lambda msg: QMessageBox.warning(self, t("Install Bartizan"), msg))
 
+    def offer_shared(self):
+        """Once: servers made before 1.28 each keep their own ~200 MB copy of the server files.
+        Offer to move them to the shared folder."""
+        if self.settings.shared_offered:
+            return
+        servers = list(self.servers)
+
+        def found(result):
+            dup, size = result
+            self.settings.shared_offered = True
+            self.settings.save()
+            if dup and size > 50 << 20:
+                self.clean_duplicates(ask_first=True, found=(dup, size))
+
+        run_async(lambda task: srv.duplicate_files(servers), found, lambda _m: None)
+
+    def clean_duplicates(self, ask_first: bool = True, found=None):
+        """Move every stopped Paper / Purpur / Vanilla server to the shared files and delete
+        shared versions no server uses. Running servers are left as they are."""
+        servers = [m for m in self.servers if not self.runner.is_running(str(m.folder))
+                   and str(m.folder) not in self.runner.busy and str(m.folder) not in self.runner.pending]
+        if found is None:
+            dlg = TaskDialog(self, t("Checking server files..."), lambda task: srv.duplicate_files(servers))
+            dlg.exec()
+            if not dlg.succeeded():
+                return
+            found = dlg.result_value
+        dup, size = found
+        folders = {m.folder for m in servers}
+        dup = [m for m in dup if m.folder in folders]
+        if not dup:
+            if not ask_first:
+                QMessageBox.information(self, t("Free up space"), t("Nothing to free up: servers already share their files."))
+            return
+        if ask_first and not ask(self, t("Free up space"), t(
+                "{n} servers each keep their own copy of the same server files ({mb} MB in total). "
+                "Servers of the same version can share one copy instead; worlds, settings and plugins "
+                "stay as they are.\n\nShare them now?", n=len(dup), mb=size >> 20),
+                t("Share them"), t("Not now")):
+            return
+
+        def work(task):
+            for m in dup:
+                task.check()
+                task.log(m.name)
+                srv.move_to_shared(m)
+            return srv.remove_unused_shared(srv.list_servers())
+
+        dlg = TaskDialog(self, t("Free up space"), work)
+        dlg.exec()
+        if dlg.succeeded():
+            self.reload()
+            QMessageBox.information(self, t("Free up space"), t(
+                "Done: about {mb} MB freed. The next start of each server may take a little longer once.",
+                mb=(size + (dlg.result_value or 0)) >> 20))
+
     def offer_cleanup(self):
         """The installed app looks once for old downloaded copies (Bartizan (1).exe, ...) that make
         it hard to tell which one is current, and offers to move them to the Recycle Bin."""
@@ -1020,6 +1081,12 @@ class MainWindow(QMainWindow):
         if key in self.runner.busy:  # a world import, backup or upgrade is changing its files
             QMessageBox.information(self, t("Start"), t("Wait until the current task on this server is finished."))
             return
+        if srv.shared_jar_missing(meta):  # e.g. a server copied from another PC
+            dlg = TaskDialog(self, t("Downloading {name} {v}...", name=meta.software_name, v=meta.mc_version),
+                             lambda task: srv.restore_shared_jar(meta, task))
+            dlg.exec()
+            if not dlg.succeeded():
+                return
         if not self._preflight(meta, interactive):
             return
         srv.end_offline_session(meta)  # left over if the app closed while an offline run was going
@@ -1304,6 +1371,8 @@ class MainWindow(QMainWindow):
         if self.meta and self.meta.folder == meta.folder:
             self.meta = None
         self.reload()
+        servers = list(self.servers)
+        run_async(lambda task: srv.remove_unused_shared(servers), lambda _n: None, lambda _m: None)
 
     # drag .jar files anywhere on the window -> Plugins / Mods tab
     def dragEnterEvent(self, event):
@@ -1724,6 +1793,7 @@ def main():
     if not os.environ.get("BARTIZAN_SELFTEST"):
         QTimer.singleShot(1500, lambda: current_window() and current_window().offer_install())
         QTimer.singleShot(2500, lambda: current_window() and current_window().offer_cleanup())
+        QTimer.singleShot(3500, lambda: current_window() and current_window().offer_shared())
     if not os.environ.get("BARTIZAN_SELFTEST") and settings.notify_app_updates:  # each start, not more often
         QTimer.singleShot(4000, lambda: current_window() and current_window().check_updates(manual=False))
     if not os.environ.get("BARTIZAN_SELFTEST") and settings.notify_addon_updates:

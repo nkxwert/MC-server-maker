@@ -3,6 +3,18 @@
 Each version has an English and a Korean list. The release workflow publishes the section for the
 current version as the GitHub Release notes, and the app shows it as "What's new".
 
+## 1.28.0
+### en
+- **Much less download and disk space per server**: Paper, Purpur and Vanilla servers of the same version now share one copy of the server jar and the game files it unpacks (about 217 MB for Paper 26.3). A second server of the same version downloads nothing and takes about 7 MB plus its world, instead of about 115 MB of downloads and 224 MB on disk each.
+- Existing servers: Bartizan offers once to let them share too (worlds, settings and plugins stay as they are); later via App settings → Server files → Free up space. Versions no server uses any more are removed after updates and deletes.
+- A server whose shared jar is missing (e.g. copied from another PC) downloads it again when started.
+- start.bat / start.sh keep working with the shared files.
+### ko
+- **서버마다 다운로드·디스크 사용량이 크게 줄었어요**: 같은 버전의 Paper·Purpur·바닐라 서버는 서버 jar와 그 jar가 풀어 놓는 게임 파일 한 벌을 함께 써요 (Paper 26.3 기준 약 217 MB). 같은 버전 서버를 하나 더 만들면 다운로드 없이 약 7 MB + 월드만 써요. 예전에는 서버마다 다운로드 약 115 MB, 디스크 약 224 MB였어요.
+- 기존 서버: 한 번 "함께 쓰게 할까요?"라고 물어봐요 (월드·설정·플러그인은 그대로). 나중에 앱 설정 → 서버 파일 → 공간 정리에서도 할 수 있어요. 아무 서버도 안 쓰는 버전 파일은 업데이트·삭제 후 정리해요.
+- 공용 jar가 없는 서버(다른 PC에서 복사해 온 경우 등)는 켤 때 다시 받아요.
+- start.bat / start.sh로 직접 켜도 공용 파일을 그대로 써요.
+
 ## 1.27.1
 ### en
 - Fixed: updating your own GitHub plugin could delete a different plugin with a similar file name. Now only the plugin with the same name inside the jar counts.

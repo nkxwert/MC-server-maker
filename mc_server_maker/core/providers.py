@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from mc_server_maker.core import net, versions
+from mc_server_maker.core import net, paths, versions
 from mc_server_maker.core.java import NO_WINDOW, JavaInfo
 from mc_server_maker.core.tasks import Task
 from mc_server_maker.i18n import t
@@ -53,6 +53,25 @@ def _is_stable(v: str) -> bool:
     return "-" not in v
 
 
+def shared_jar(software: str, mc_version: str, build: str, url: str, task: Task, **hashes) -> dict:
+    """One copy of the server jar per version and build, used by every server of that version.
+
+    The jar unpacks the game files it needs (Mojang's server, libraries) into the same shared
+    folder (bundlerRepoDir), so a second server of the same version downloads nothing and its own
+    folder holds little more than the world."""
+    # one folder per build: a running server keeps its unpacked files open (Windows), so another
+    # build must never unpack over them
+    key = f"{software}-{mc_version}{'-' + build if build else ''}"
+    folder = paths.SHARED_DIR / key
+    folder.mkdir(parents=True, exist_ok=True)
+    jar = folder / f"{key}.jar"
+    if jar.exists():
+        task.log(t("Using the saved {file} (no download).", file=jar.name))
+    else:
+        net.download(url, jar, task, **hashes)
+    return {"launch": {"type": "shared", "dir": key, "jar": jar.name}, "build": build}
+
+
 class VanillaProvider(Provider):
     id = "vanilla"
     name = "Vanilla"
@@ -76,8 +95,7 @@ class VanillaProvider(Provider):
         server = (data or {}).get("downloads", {}).get("server")
         if not server:
             raise ProviderError(t("Version {v} has no server download.", v=mc_version))
-        net.download(server["url"], server_dir / "server.jar", task, sha1=server.get("sha1"))
-        return {"launch": {"type": "jar", "jar": "server.jar"}, "build": ""}
+        return shared_jar("vanilla", mc_version, "", server["url"], task, sha1=server.get("sha1"))
 
 
 class PaperProvider(Provider):
@@ -112,10 +130,8 @@ class PaperProvider(Provider):
         dl = build["downloads"]["server:default"]
         if not stable:
             task.log(t("Note: Paper {v} only has experimental builds so far.", v=mc_version))
-        net.download(
-            dl["url"], server_dir / "server.jar", task, sha256=dl.get("checksums", {}).get("sha256")
-        )
-        return {"launch": {"type": "jar", "jar": "server.jar"}, "build": str(build["id"])}
+        return shared_jar("paper", mc_version, str(build["id"]), dl["url"], task,
+                          sha256=dl.get("checksums", {}).get("sha256"))
 
 
 class PurpurProvider(Provider):
@@ -134,13 +150,8 @@ class PurpurProvider(Provider):
     def install(self, server_dir, mc_version, java, task):
         info = net.get_json(f"{self.API}/{mc_version}/latest")
         build = str(info.get("build", "latest"))
-        net.download(
-            f"{self.API}/{mc_version}/{build}/download",
-            server_dir / "server.jar",
-            task,
-            md5=info.get("md5"),
-        )
-        return {"launch": {"type": "jar", "jar": "server.jar"}, "build": build}
+        return shared_jar("purpur", mc_version, build, f"{self.API}/{mc_version}/{build}/download", task,
+                          md5=info.get("md5"))
 
 
 class FabricProvider(Provider):
