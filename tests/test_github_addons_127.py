@@ -120,3 +120,25 @@ class Review127Test(unittest.TestCase):
             (d / "settings.json").write_text(json.dumps({"my_repos": ["a/b", None, 3]}), encoding="utf-8")
             self.assertEqual(AppSettings.load().my_repos, ["a/b"])
         self.assertTrue(os.path.isdir(d))
+
+
+class CoreReview127Test(unittest.TestCase):
+    def test_no_exclamation_mark_in_server_folders(self):
+        from mc_server_maker.core import paths
+        from mc_server_maker.core import server as srv
+        d = Path(tempfile.mkdtemp())
+        with mock.patch.object(paths, "SERVERS_DIR", d):
+            self.assertEqual(srv.folder_name_for("Fun Server!").name, "Fun Server_")
+
+    def test_properties_dont_grow_blank_lines(self):
+        from mc_server_maker.core.properties import Properties
+        f = Path(tempfile.mkdtemp()) / "server.properties"
+        f.write_text("a=1\n", encoding="utf-8")
+        for _ in range(5):
+            Properties(f).save()
+        self.assertEqual(f.read_text(encoding="utf-8"), "a=1\n")
+
+    def test_recycle_bin_helper_is_windows_only(self):
+        from mc_server_maker.core import trash
+        if trash.os.name != "nt":
+            self.assertIsNone(trash.move_to_recycle_bin(Path(tempfile.mkdtemp())))

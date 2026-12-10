@@ -48,6 +48,7 @@ def java_major(java_path: str) -> Optional[int]:
             [java_path, "-version"],
             capture_output=True,
             text=True,
+            errors="replace",  # a path in another code page must not make this raise
             timeout=20,
             creationflags=NO_WINDOW,
         )
@@ -68,6 +69,12 @@ def java_major(java_path: str) -> Optional[int]:
 
 def _bundled_dir(major: int) -> Path:
     return paths.RUNTIME_DIR / f"java-{major}"
+
+
+def bundled_exe(major: int) -> Optional[Path]:
+    """java.exe of the runtime this app installed for `major`, without running it."""
+    d = _bundled_dir(major)
+    return _find_exe(d) if d.is_dir() else None
 
 
 def _find_exe(root: Path) -> Optional[Path]:

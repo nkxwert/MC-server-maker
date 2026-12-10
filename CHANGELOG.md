@@ -3,6 +3,26 @@
 Each version has an English and a Korean list. The release workflow publishes the section for the
 current version as the GitHub Release notes, and the app shows it as "What's new".
 
+## 1.27.1
+### en
+- Fixed: updating your own GitHub plugin could delete a different plugin with a similar file name. Now only the plugin with the same name inside the jar counts.
+- Fixed: updating a plugin while the server runs (Windows) could leave two copies; the old jar is now set aside first and put back if anything fails.
+- GitHub look-ups are remembered for 15 minutes, so searching no longer uses up GitHub's hourly limit (which also stopped Bartizan's own update check).
+- Fixed: "Installed" on your GitHub plugin could turn back into "Install"; versions like 1.0 and 1.0.0 count as the same; a broken settings file no longer stops App settings from opening.
+- The Plugins tab no longer stalls while reading jar files for pictures, and a failed picture download is tried again later.
+- Fixed: a server name with "!" made a server that could never start (Java reads "!" in a path specially). New servers get "_" instead.
+- Moving a server to the Recycle Bin: Windows now asks before deleting it for good when it's too big for the Recycle Bin, instead of deleting it silently.
+- server.properties no longer gains an empty line every time it's saved; Start no longer freezes looking for Java when its folder moved; Java output in another code page no longer breaks creating servers.
+### ko
+- 고침: 내 GitHub 플러그인을 업데이트할 때 파일 이름이 비슷한 다른 플러그인이 지워질 수 있던 문제. 이제 jar 안의 플러그인 이름이 같은 것만 같은 플러그인으로 봐요.
+- 고침: 서버 실행 중에 플러그인을 업데이트하면(Windows) 두 개가 남을 수 있던 문제. 예전 jar를 먼저 옆으로 옮기고, 실패하면 되돌려요.
+- GitHub 조회를 15분간 기억해서, 검색만으로 GitHub의 시간당 제한을 다 쓰지 않아요 (그러면 Bartizan 업데이트 확인도 막혔어요).
+- 고침: 내 GitHub 플러그인의 "설치됨" 표시가 다시 "설치"로 바뀌던 문제, 1.0과 1.0.0을 다른 버전으로 보던 문제, 설정 파일이 손상되면 앱 설정이 안 열리던 문제.
+- 플러그인 탭이 그림을 찾느라 jar 파일을 읽는 동안 멈추지 않아요. 그림 다운로드가 실패하면 다음에 다시 시도해요.
+- 고침: 서버 이름에 "!"가 들어가면 서버가 절대 켜지지 않던 문제 (Java가 경로의 "!"를 특별하게 읽어요). 새 서버는 "!" 대신 "_"를 써요.
+- 서버를 휴지통으로 옮길 때: 휴지통보다 큰 서버는 몰래 완전 삭제하지 않고 Windows가 먼저 물어봐요.
+- server.properties가 저장할 때마다 빈 줄이 하나씩 늘던 문제, Java 폴더가 옮겨졌을 때 시작 버튼이 멈추던 문제, 다른 코드 페이지의 Java 출력 때문에 서버 만들기가 실패하던 문제를 고쳤어요.
+
 ## 1.27.0
 ### en
 - **Your own plugins from GitHub**: plugins that aren't on Modrinth (like FHBattleRoyale from nkxwert/fh-mc) show up first in Find plugins and install from their latest GitHub release. Add your repositories in App settings → My plugins.

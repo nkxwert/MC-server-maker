@@ -147,7 +147,8 @@ def list_servers() -> List[ServerMeta]:
 
 
 def folder_name_for(name: str) -> Path:
-    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "server"
+    # "!" too: Java reads "<folder>!/" in a jar path as "inside the jar", so the server can't start
+    base = re.sub(r'[<>:"/\\|?*!\x00-\x1f]', "_", name).strip(" .") or "server"
     candidate = paths.SERVERS_DIR / base
     i = 2
     while candidate.exists():
@@ -211,6 +212,11 @@ def is_builtin_level_type(value: Optional[str]) -> bool:
 
 def resolve_java(meta: ServerMeta) -> str:
     if meta.java_path and (meta.java_path == "java" or Path(meta.java_path).exists()):
+        return meta.java_path
+    bundled = javamod.bundled_exe(meta.java_major)  # no "java -version" runs: Start must stay quick
+    if bundled:
+        meta.java_path = str(bundled)
+        meta.save()
         return meta.java_path
     found = javamod.find_java(meta.java_major, strict=False)
     if not found:

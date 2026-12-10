@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from mc_server_maker import APP_NAME, APP_VERSION
-from mc_server_maker.core import addons, autostart, github_addons, network, paths, preflight, updater
+from mc_server_maker.core import addons, autostart, github_addons, network, paths, preflight, trash, updater
 from mc_server_maker.core import server as srv
 from mc_server_maker.core.plugins import udp_ports
 from mc_server_maker.core.settings import AppSettings
@@ -1288,8 +1288,10 @@ class MainWindow(QMainWindow):
               "You can restore it from the Recycle Bin.", name=meta.name))
         if answer != QMessageBox.Yes:
             return
-        result = QFile.moveToTrash(str(meta.folder))
-        ok = result[0] if isinstance(result, tuple) else bool(result)  # bool in PySide6, tuple in some builds
+        ok = trash.move_to_recycle_bin(meta.folder, int(self.winId()))  # Windows asks before a permanent delete
+        if ok is None:  # not Windows
+            result = QFile.moveToTrash(str(meta.folder))
+            ok = result[0] if isinstance(result, tuple) else bool(result)  # bool in PySide6, tuple in some builds
         if not ok or meta.folder.exists():
             QMessageBox.warning(self, t("Delete server"), t(
                 "Couldn't move it to the Recycle Bin. Close any program using its files and try again.\n{path}",

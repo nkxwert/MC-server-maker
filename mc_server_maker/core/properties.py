@@ -101,7 +101,10 @@ class Properties:
         buf = ""
         # only \n and \r end a line in a .properties file; str.splitlines() would also split at
         # characters like U+0085 that latin-1/cp949 text can contain, breaking the line on save
-        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if rows and rows[-1] == "":  # the file's final newline: save() writes it again
+            rows.pop()
+        for line in rows:
             stripped = line.lstrip() if buf else line
             is_comment = not buf and stripped.lstrip().startswith(("#", "!"))
             # a trailing backslash continues a key=value line, never a comment (Java rules)
