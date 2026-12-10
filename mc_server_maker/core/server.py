@@ -66,6 +66,7 @@ class ServerMeta:
     offline_session: bool = False  # online-mode was turned off for one run without internet; turn back on after
     auto_backup: bool = False  # back up the world each time the server stops
     auto_backup_keep: int = 5  # how many automatic backups to keep (the others are never deleted)
+    whitelist_checked: bool = False  # the game's own "whitelist on" default was looked at once
     folder: Path = field(default=None, compare=False)
 
     def save(self) -> None:
@@ -281,6 +282,32 @@ def write_start_scripts(meta: ServerMeta) -> None:
     sh.chmod(0o755)
 
 
+def fix_default_whitelist(meta: ServerMeta) -> bool:
+    """Minecraft 26.x writes white-list=true into server.properties when the setting is missing,
+    so servers made before Bartizan set it got a whitelist nobody asked for. Before a start: a
+    missing setting becomes "off"; once per server, "on" with an empty list (nobody could join,
+    surely not wanted) becomes "off" too. True when something was changed."""
+    props = meta.properties()
+    changed = False
+    if props.get("white-list") is None:
+        props.set("white-list", False)
+        props.set("enforce-whitelist", False)
+        changed = True
+    elif not meta.whitelist_checked and props.get_bool("white-list", False):
+        from mc_server_maker.core import players
+
+        if not players._read(meta.folder / "whitelist.json"):
+            props.set("white-list", False)
+            props.set("enforce-whitelist", False)
+            changed = True
+    if changed:
+        props.save()
+    if not meta.whitelist_checked:
+        meta.whitelist_checked = True
+        meta.save()
+    return changed
+
+
 # ------------------------------------------------------------- shared files
 
 
@@ -475,6 +502,9 @@ def create_server(opts: CreateOptions, task: Optional[Task] = None) -> ServerMet
         props.set("difficulty", difficulty_value(opts.difficulty, v))
         props.set("online-mode", opts.online_mode)
         props.set("pvp", opts.pvp)
+        # Minecraft 26.x turns the whitelist on by itself when the setting is missing: say "off"
+        props.set("white-list", False)
+        props.set("enforce-whitelist", False)
         props.set("server-port", opts.port)
         props.set("level-name", "world")
         props.set("level-seed", opts.world.seed.strip() if opts.world.mode == "seed" else "")

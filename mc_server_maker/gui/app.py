@@ -1104,6 +1104,15 @@ class MainWindow(QMainWindow):
             dlg.exec()
             if not dlg.succeeded():
                 return
+        try:
+            if srv.fix_default_whitelist(meta):
+                self.runner.system_line(key, t(
+                    "The whitelist was on by the game's default but nobody was on it, so it's off now. "
+                    "Turn it on in Settings or Players if you want it."))
+                if self.key == key:
+                    self.settings_tab.set_server(self.meta)
+        except OSError:
+            pass
         if not self._preflight(meta, interactive):
             return
         srv.end_offline_session(meta)  # left over if the app closed while an offline run was going

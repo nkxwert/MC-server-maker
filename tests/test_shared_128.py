@@ -107,3 +107,33 @@ class SharedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhitelistDefaultTest(SharedTest):
+    def test_missing_setting_becomes_off(self):
+        m = self._meta("W")
+        self.assertTrue(srv.fix_default_whitelist(m))
+        self.assertFalse(m.properties().get_bool("white-list", True))
+
+    def test_games_default_on_with_empty_list_is_turned_off_once(self):
+        m = self._meta("W2")
+        p = m.properties()
+        p.set("white-list", True)
+        p.save()
+        (m.folder / "whitelist.json").write_text("[]")
+        self.assertTrue(srv.fix_default_whitelist(m))
+        self.assertFalse(m.properties().get_bool("white-list", True))
+        p = m.properties()  # the user turns it on later: stays on
+        p.set("white-list", True)
+        p.save()
+        self.assertFalse(srv.fix_default_whitelist(srv.ServerMeta.load(m.folder)))
+        self.assertTrue(m.properties().get_bool("white-list", False))
+
+    def test_on_with_players_listed_stays_on(self):
+        m = self._meta("W3")
+        p = m.properties()
+        p.set("white-list", True)
+        p.save()
+        (m.folder / "whitelist.json").write_text('[{"uuid": "x", "name": "Steve"}]')
+        self.assertFalse(srv.fix_default_whitelist(m))
+        self.assertTrue(m.properties().get_bool("white-list", False))

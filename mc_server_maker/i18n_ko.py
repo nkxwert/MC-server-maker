@@ -921,4 +921,5 @@ KO = {
     'Using the saved {file} (no download).': '저장된 {file}을(를) 써요 (다운로드 없음).',
     '{n} servers each keep their own copy of the same server files ({mb} MB in total). Servers of the same version can share one copy instead; worlds, settings and plugins stay as they are.\n\nShare them now?': '서버 {n}개가 같은 서버 파일을 각자 따로 가지고 있어요 (모두 {mb} MB). 같은 버전 서버끼리 한 벌을 함께 쓰게 할 수 있어요. 월드·설정·플러그인은 그대로예요.\n\n지금 함께 쓰게 할까요?',
     "'{name}' uses the same server files and is still starting. Start this one when it's ready.": "'{name}'이(가) 같은 서버 파일을 쓰는데 아직 켜지는 중이에요. 그 서버가 다 켜진 뒤에 시작해 주세요.",
+    "The whitelist was on by the game's default but nobody was on it, so it's off now. Turn it on in Settings or Players if you want it.": '게임 기본값 때문에 화이트리스트가 켜져 있었는데 명단이 비어 있어서 껐어요. 필요하면 설정이나 플레이어 관리에서 켜 주세요.',
 }
