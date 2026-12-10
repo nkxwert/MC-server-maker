@@ -1007,11 +1007,17 @@ class MainWindow(QMainWindow):
             return
 
         def work(task):
-            for m in dup:
+            for old in dup:
                 task.check()
+                try:  # what's on disk now, not what the scan saw a while ago
+                    m = srv.ServerMeta.load(old.folder)
+                except (OSError, ValueError, TypeError, srv.ServerError):
+                    continue
+                if (m.software, m.mc_version) != (old.software, old.mc_version):
+                    continue
                 task.log(m.name)
                 srv.move_to_shared(m)
-            return srv.remove_unused_shared(srv.list_servers())
+            return srv.remove_unused_shared()
 
         dlg = TaskDialog(self, t("Free up space"), work)
         dlg.exec()
@@ -1081,6 +1087,17 @@ class MainWindow(QMainWindow):
         if key in self.runner.busy:  # a world import, backup or upgrade is changing its files
             QMessageBox.information(self, t("Start"), t("Wait until the current task on this server is finished."))
             return
+        shared = (meta.launch or {}).get("dir") if (meta.launch or {}).get("type") == "shared" else None
+        if shared and not (paths.SHARED_DIR / shared / "versions").is_dir():
+            # the shared files aren't unpacked yet: two servers doing it at once, one of them fails
+            other = next((m for m in self.servers if str(m.folder) != key
+                          and (m.launch or {}).get("dir") == shared
+                          and self.runner.state(str(m.folder)) == STARTING), None)
+            if other:
+                QMessageBox.information(self, t("Start"), t(
+                    "'{name}' uses the same server files and is still starting. Start this one when it's ready.",
+                    name=other.name))
+                return
         if srv.shared_jar_missing(meta):  # e.g. a server copied from another PC
             dlg = TaskDialog(self, t("Downloading {name} {v}...", name=meta.software_name, v=meta.mc_version),
                              lambda task: srv.restore_shared_jar(meta, task))
@@ -1371,8 +1388,7 @@ class MainWindow(QMainWindow):
         if self.meta and self.meta.folder == meta.folder:
             self.meta = None
         self.reload()
-        servers = list(self.servers)
-        run_async(lambda task: srv.remove_unused_shared(servers), lambda _n: None, lambda _m: None)
+        run_async(lambda task: srv.remove_unused_shared(), lambda _n: None, lambda _m: None)
 
     # drag .jar files anywhere on the window -> Plugins / Mods tab
     def dragEnterEvent(self, event):

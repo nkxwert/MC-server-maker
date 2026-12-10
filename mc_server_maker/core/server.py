@@ -251,7 +251,9 @@ def launch_args(meta: ServerMeta, windows: Optional[bool] = None) -> List[str]:
     if launch["type"] == "args":
         args.append("@" + (launch["win"] if windows else launch["unix"]))
     elif launch["type"] == "shared":
-        folder = paths.SHARED_DIR / launch["dir"]
+        # relative to the server folder (the working directory): plain ASCII, no user name or
+        # "&" from the data folder's path in the arguments, and a moved data folder still works
+        folder = Path(os.path.relpath(paths.SHARED_DIR / launch["dir"], meta.folder))
         # the files the jar unpacks (Mojang's server, libraries) go to the shared folder, once
         args += [f"-DbundlerRepoDir={folder}", "-jar", str(folder / launch["jar"])]
     else:
@@ -268,10 +270,8 @@ def write_start_scripts(meta: ServerMeta) -> None:
     """Write start.bat / start.sh so the server can run without this app."""
     java = meta.java_path or "java"
 
-    def quoted(args):  # shared jars live under the data folder: its path can have spaces
-        return " ".join(f'"{a}"' if " " in a else a for a in args)
-    win_args = quoted(launch_args(meta, windows=True))
-    unix_args = quoted(launch_args(meta, windows=False))
+    win_args = " ".join('"' + a.replace("%", "%%") + '"' for a in launch_args(meta, windows=True))
+    unix_args = " ".join("'" + a.replace("'", "'\\''") + "'" for a in launch_args(meta, windows=False))
     (meta.folder / "start.bat").write_text(
         # chcp 65001: cmd reads .bat files in the OEM code page, which garbles e.g. a Korean Java path
         f'@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\n"{java}" {win_args}\r\npause\r\n', encoding="utf-8"
@@ -348,26 +348,80 @@ def move_to_shared(meta: ServerMeta) -> None:
     meta.launch = {"type": "shared", "dir": key, "jar": target.name}
     meta.save()
     write_start_scripts(meta)
-    for d in DUPLICATE_DIRS:
-        shutil.rmtree(meta.folder / d, ignore_errors=True)
+    drop_bundler_files(meta, target)
 
 
-def remove_unused_shared(metas: List[ServerMeta]) -> int:
-    """Shared versions no server uses any more (after updates): deleted. Returns bytes freed."""
-    shared = [m.launch for m in metas if (m.launch or {}).get("type") == "shared"]
-    used = {launch["dir"] for launch in shared}
-    jars = {(launch["dir"], launch["jar"]) for launch in shared}
+def drop_bundler_files(meta: ServerMeta, jar: Path) -> None:
+    """Remove what the jar unpacked into the server folder before it shared its files: the files
+    its own lists name, Mojang's jar and the patched jar. Libraries plugins downloaded stay, and so
+    does a world that happens to be named like one of these folders."""
+    worlds = {d.resolve() for d in world_dirs(meta)}
+    if any((meta.folder / d).resolve() in worlds for d in DUPLICATE_DIRS):
+        return
+    try:
+        with zipfile.ZipFile(jar) as z:
+            names = set(z.namelist())
+            listed = {"libraries": z.read("META-INF/libraries.list") if "META-INF/libraries.list" in names else b"",
+                      "versions": z.read("META-INF/versions.list") if "META-INF/versions.list" in names else b""}
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return
+    for folder, data in listed.items():
+        for line in data.decode("utf-8", "replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and _safe_member(parts[2]):
+                (meta.folder / folder / parts[2]).unlink(missing_ok=True)
+    for f in (meta.folder / "cache").glob("*.jar") if (meta.folder / "cache").is_dir() else ():
+        if f.name.startswith(("mojang_", "patched_")):
+            f.unlink(missing_ok=True)
+    for folder in DUPLICATE_DIRS:  # empty folders left behind
+        root = meta.folder / folder
+        if root.is_dir():
+            for d in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+            try:
+                root.rmdir()
+            except OSError:
+                pass
+
+
+def _meta_texts() -> str:
+    """Every server's settings file as text, read straight from disk: a file that can't be read
+    makes the cleanup stop (never delete what a server we couldn't read may use)."""
+    texts = []
+    if paths.SERVERS_DIR.is_dir():
+        for f in paths.SERVERS_DIR.glob(f"*/{META_FILE}"):
+            texts.append(f.read_text(encoding="utf-8"))  # OSError: caller skips the cleanup
+    return "\n".join(texts)
+
+
+def remove_unused_shared(metas: Optional[List[ServerMeta]] = None) -> int:
+    """Shared versions no server uses any more (after updates): deleted. Returns bytes freed.
+
+    Decided from the servers' files on disk (not a list in memory that may be old or miss a
+    server whose settings couldn't be read); folders changed in the last 10 minutes stay (a
+    download or a new server in progress)."""
+    try:
+        text = _meta_texts()
+    except OSError:
+        return 0
     freed = 0
+    recent = time.time() - 600
     if paths.SHARED_DIR.is_dir():
         for d in paths.SHARED_DIR.iterdir():
-            if not d.is_dir():
+            try:
+                if not d.is_dir() or d.stat().st_mtime > recent:
+                    continue
+            except OSError:
                 continue
-            if d.name not in used:
+            if f'"{d.name}"' not in text:
                 freed += _dir_size(d)
                 shutil.rmtree(d, ignore_errors=True)
                 continue
             for jar in d.glob("*.jar"):  # an older build of a version still in use
-                if (d.name, jar.name) not in jars:
+                if f'"{jar.name}"' not in text:
                     try:
                         freed += jar.stat().st_size
                         jar.unlink()
@@ -497,6 +551,9 @@ def upgrade_server(
     old_launch = meta.launch or {}
     result = provider.install(meta.folder, new_version, java, task)
     new_launch = result["launch"]
+    if old_launch.get("type", "jar") == "jar" and new_launch.get("type") == "shared":
+        old_jar = meta.folder / old_launch.get("jar", "server.jar")  # its own lists name what it unpacked
+        drop_bundler_files(meta, old_jar if old_jar.exists() else paths.SHARED_DIR / new_launch["dir"] / new_launch["jar"])
     # remove an old launcher jar with a different name (old Forge jars etc.)
     if old_launch.get("type") == "jar" and old_launch != new_launch:
         old_jar = meta.folder / old_launch["jar"]
@@ -538,7 +595,7 @@ def upgrade_server(
     task.log(t("Done! {name} {v} starts with your world next time.", name=provider.name, v=new_version) if switching
              else t("Upgrade complete! The world is converted to the new version on next start."))
     try:  # the old version's shared files, if no other server uses them any more
-        remove_unused_shared(list_servers())
+        remove_unused_shared()
     except OSError:
         pass
     return meta

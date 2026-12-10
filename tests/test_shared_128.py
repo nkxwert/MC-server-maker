@@ -44,34 +44,61 @@ class SharedTest(unittest.TestCase):
     def test_launch_args_and_quoted_start_script(self):
         m = self._meta("A", {"type": "shared", "dir": "paper-26.3-273", "jar": "paper-26.3-273.jar"})
         args = srv.launch_args(m, windows=True)
-        folder = paths.SHARED_DIR / "paper-26.3-273"
-        self.assertIn(f"-DbundlerRepoDir={folder}", args)
-        self.assertEqual(args[-3:], ["-jar", str(folder / "paper-26.3-273.jar"), "nogui"])
-        with mock.patch.object(paths, "SHARED_DIR", self.home / "my files" / "shared"):
-            srv.write_start_scripts(m)
-        self.assertIn('"-DbundlerRepoDir=', (m.folder / "start.bat").read_text(encoding="utf-8"))
+        rel = Path("..") / ".." / "shared" / "paper-26.3-273"  # relative: no user name or "&" in it
+        self.assertIn(f"-DbundlerRepoDir={rel}", args)
+        self.assertEqual(args[-3:], ["-jar", str(rel / "paper-26.3-273.jar"), "nogui"])
+        srv.write_start_scripts(m)
+        bat = (m.folder / "start.bat").read_text(encoding="utf-8")
+        self.assertIn(f'"-DbundlerRepoDir={rel}"', bat)
+        self.assertIn("'-jar'", (m.folder / "start.sh").read_text(encoding="utf-8"))
 
     def test_move_old_server_to_shared_and_clean_up(self):
+        import os
+        import time
+        import zipfile
         old = self._meta("Old")
-        (old.folder / "server.jar").write_bytes(b"x" * 1000)
-        for d in srv.DUPLICATE_DIRS:
-            (old.folder / d).mkdir()
-            (old.folder / d / "f").write_bytes(b"y" * 1000)
+        with zipfile.ZipFile(old.folder / "server.jar", "w") as z:
+            z.writestr("META-INF/libraries.list", "h\tg:a:1\tg/a/1/a-1.jar\n")
+            z.writestr("META-INF/versions.list", "h\t26.3\t26.3/paper-26.3.jar\n")
+        for rel in ("libraries/g/a/1/a-1.jar", "versions/26.3/paper-26.3.jar", "cache/mojang_26.3.jar",
+                    "libraries/plugin-lib/x.jar"):
+            f = old.folder / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"y" * 1000)
         found, size = srv.duplicate_files([old])
         self.assertEqual([m.name for m in found], ["Old"])
         self.assertGreaterEqual(size, 4000)
         srv.move_to_shared(old)
         self.assertEqual(old.launch["type"], "shared")
         self.assertFalse((old.folder / "server.jar").exists())
-        self.assertFalse(any((old.folder / d).exists() for d in srv.DUPLICATE_DIRS))
+        self.assertFalse((old.folder / "versions").exists() or (old.folder / "cache").exists())
+        self.assertFalse((old.folder / "libraries" / "g").exists())
+        self.assertTrue((old.folder / "libraries" / "plugin-lib" / "x.jar").exists())  # a plugin's library stays
         self.assertTrue((paths.SHARED_DIR / "paper-26.3-273" / "paper-26.3-273.jar").exists())
         self.assertFalse(srv.shared_jar_missing(old))
-        # a version no server uses any more is removed, the used one stays
-        (paths.SHARED_DIR / "paper-26.2-100").mkdir()
-        (paths.SHARED_DIR / "paper-26.2-100" / "paper-26.2-100.jar").write_bytes(b"z")
-        srv.remove_unused_shared([old])
-        self.assertFalse((paths.SHARED_DIR / "paper-26.2-100").exists())
+        # a version no server uses any more is removed (once it's older than 10 minutes), the used one stays
+        unused = paths.SHARED_DIR / "paper-26.2-100"
+        unused.mkdir()
+        (unused / "paper-26.2-100.jar").write_bytes(b"z")
+        long_ago = time.time() - 3600
+        for d in (unused, paths.SHARED_DIR / "paper-26.3-273"):
+            os.utime(d, (long_ago, long_ago))
+        with mock.patch.object(paths, "SERVERS_DIR", self.home / "servers"):
+            srv.remove_unused_shared()
+        self.assertFalse(unused.exists())
         self.assertTrue((paths.SHARED_DIR / "paper-26.3-273").exists())
+
+    def test_cleanup_skipped_when_a_server_file_cant_be_read(self):
+        import os
+        import time
+        m = self._meta("B", {"type": "shared", "dir": "paper-26.3-2", "jar": "paper-26.3-2.jar"})
+        d = paths.SHARED_DIR / "paper-26.3-2"
+        d.mkdir(parents=True)
+        os.utime(d, (time.time() - 3600,) * 2)
+        with mock.patch.object(Path, "read_text", side_effect=OSError("locked")):
+            srv.remove_unused_shared()
+        self.assertTrue(d.exists())
+        self.assertEqual(m.name, "B")
 
     def test_missing_jar_is_noticed(self):
         m = self._meta("Moved", {"type": "shared", "dir": "paper-26.3-273", "jar": "paper-26.3-273.jar"})

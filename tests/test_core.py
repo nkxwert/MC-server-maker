@@ -240,7 +240,7 @@ class ServerTest(Base):
         self.assertEqual(props.get("level-type"), "minecraft:normal")
         self.assertEqual(props.get("gamemode"), "survival")
         self.assertTrue((meta.folder / "start.sh").exists())
-        self.assertIn("-jar server.jar nogui", (meta.folder / "start.bat").read_text())
+        self.assertIn('"-jar" "server.jar" "nogui"', (meta.folder / "start.bat").read_text())
         loaded = srv.list_servers()
         self.assertEqual([m.name for m in loaded], ["테스트 서버"])
         self.assertEqual(loaded[0].launch, {"type": "jar", "jar": "server.jar"})
