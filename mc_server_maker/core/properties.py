@@ -152,5 +152,8 @@ class Properties:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # through a temp file: a crash mid-write must not leave an empty server.properties
         tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text("\n".join(self.lines) + "\n", encoding=self._encoding, errors="replace")
-        os.replace(tmp, self.path)
+        try:
+            tmp.write_text("\n".join(self.lines) + "\n", encoding=self._encoding, errors="replace")
+            os.replace(tmp, self.path)
+        finally:
+            tmp.unlink(missing_ok=True)

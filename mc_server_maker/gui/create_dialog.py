@@ -126,7 +126,7 @@ class VersionLoader:
 
 
 class CreateServerDialog(FadeInDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, simple=False):
         super().__init__(parent)
         self.setWindowTitle(t("New server"))
         fit_to_screen(self, 680, 680)
@@ -153,17 +153,22 @@ class CreateServerDialog(FadeInDialog):
         self.name_error = error_label()
         form.addRow(t("Name"), stacked(self.name, self.name_error))
         cards = QGridLayout()
+        self.simple_provider = QComboBox() if simple else None
         cards.setSpacing(8)
         self.software = QButtonGroup(self)
         for i, p in enumerate(PROVIDERS):
+            if simple:
+                self.simple_provider.addItem(f"{p.name} · {t(p.short)}")
+                continue
             card = set_kind(QPushButton(f"{p.name}\n{t(p.short)}"), "card")
             card.setCheckable(True)
             card.setMinimumHeight(54)
             card.setToolTip(t(p.description))
             self.software.addButton(card, i)
             cards.addWidget(card, i // 3, i % 3)
-        self.software.button(0).setChecked(True)
-        form.addRow(with_help(t("Software"), "\n\n".join(f"{p.name}: {t(p.description)}" for p in PROVIDERS)), cards)
+        if not simple:
+            self.software.button(0).setChecked(True)
+        form.addRow(with_help(t("Software"), "\n\n".join(f"{p.name}: {t(p.description)}" for p in PROVIDERS)), self.simple_provider if simple else cards)
         self.version = QComboBox()
         self.version_error = error_label()
         self.version_status = hint_label("")
@@ -175,6 +180,11 @@ class CreateServerDialog(FadeInDialog):
         self.ram = QSpinBox(suffix=" GB", minimum=1, maximum=64, value=2)
         form.addRow(t("Memory (RAM)"), with_note(self.ram, t(
             "1–3 players: 1–2 GB is usually enough. Modpacks need 4 GB or more.")))
+        self.auto_sleep = QCheckBox(t("Sleep after {n} minutes without players", n=5))
+        if simple:
+            self.auto_sleep.setChecked(True)
+            form.addRow("", with_note(self.auto_sleep, t(
+                "Keep Bartizan open. A Java login starts the server. Reconnect once it is ready. Stop cancels waiting.")))
         layout.addWidget(box)
 
         # everything else has good defaults: folded away until asked for
@@ -305,7 +315,11 @@ class CreateServerDialog(FadeInDialog):
         outer.addWidget(buttons)
 
         self.loader = VersionLoader(self.version, self.version_status)
-        self.software.idToggled.connect(lambda _id, on: on and self._software_changed())
+        if simple:
+            self.simple_provider.currentIndexChanged.connect(self._software_changed)
+            self.unstable.hide()
+        else:
+            self.software.idToggled.connect(lambda _id, on: on and self._software_changed())
         self.unstable.toggled.connect(self._reload_versions)
         self.world_group.idToggled.connect(self._world_mode_changed)
         # a hint goes away as soon as its field is changed
@@ -324,7 +338,7 @@ class CreateServerDialog(FadeInDialog):
     # ------------------------------------------------------------------
 
     def _provider(self):
-        return PROVIDERS[self.software.checkedId()]
+        return PROVIDERS[self.simple_provider.currentIndex() if self.simple_provider else self.software.checkedId()]
 
     def _software_changed(self):
         ok = self._provider().id in plugins.PLUGIN_SOFTWARE
@@ -435,7 +449,8 @@ class CreateServerDialog(FadeInDialog):
             gamemode=self.gamemode.currentData(),
             difficulty=self.difficulty.currentData(),
             online_mode=self.online_mode.isChecked(),
-            pvp=True,  # changed later in Settings → Edit all server.properties
+            pvp=True,
+            sleep_when_empty=self.auto_sleep.isChecked(),
             port=self.port.value(),
             eula_accepted=True,
             bedrock=self.bedrock.isChecked(),

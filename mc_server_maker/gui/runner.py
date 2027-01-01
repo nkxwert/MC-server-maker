@@ -7,10 +7,11 @@ from collections import deque
 from pathlib import Path
 from typing import Deque, Dict, Optional, Set
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 
 from mc_server_maker.core import server as srv
 from mc_server_maker.i18n import t
+from mc_server_maker.gui.wake import WakeListener
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # Anchored to the log prefix ("[12:00:00 INFO]: Steve joined the game", Forge: "[..] [..] [..]: ...")
@@ -21,6 +22,8 @@ LEFT_RE = re.compile(_PREFIX + r"([A-Za-z0-9_.]{1,16}) left the game\s*$")
 DONE_RE = re.compile(r'Done \([\d.,]+s\)! For help, type')
 # "Steve[/203.0.113.5:51234] logged in with entity id ..." (IPv6: "[/[::1]:51234]")
 LOGIN_RE = re.compile(_PREFIX + r"([A-Za-z0-9_.]{1,16})\[/\[?([0-9a-fA-F.:]+?)\]?:\d+\] logged in")
+EMPTY_RE = re.compile(_PREFIX + r"There are 0 (?:of a max of|out of maximum) \d+ players online[.:]?\s*$")
+SLEEPING = "sleeping"
 MAX_LINES = 5000
 
 STOPPED, STARTING, RUNNING, STOPPING = "stopped", "starting", "running", "stopping"
@@ -31,6 +34,7 @@ class ServerRunner(QObject):
     state_changed = Signal(str, str)  # (server folder, state)
     players_changed = Signal(str)  # (server folder)
     process_started = Signal(str)  # (server folder) Java really runs (not just "asked to start")
+    wake_requested = Signal(str)
     stop_slow = Signal(str)  # (server folder) still running a while after Stop
 
     def __init__(self, parent=None):
@@ -54,7 +58,7 @@ class ServerRunner(QObject):
         self.low_priority = True  # run servers below normal priority (low-resource mode)
         self._partial: Dict[str, str] = {}
         self._decoders: Dict[str, codecs.IncrementalDecoder] = {}  # keeps characters split across reads
-        self.pending: Set[str] = set()  # servers whose Start waits for the internet check
+        self.pending: Set[str] = set()  # reserved during internet checks and login standby
         self.busy: Set[str] = set()  # servers whose files are being changed (world import, upgrade...)
         self._killed: Set[str] = set()
         self._drains: Dict[str, QTimer] = {}
@@ -63,6 +67,10 @@ class ServerRunner(QObject):
         self.run_log: Dict[str, Deque[str]] = {}  # this run's lines only (the crash helper reads them)
         self.quitting = False  # the app is closing: nothing starts again
         self._restart: Dict[str, object] = {}  # servers to start again once stopped: key -> callback
+        self._idle: Dict[str, QTimer] = {}
+        self._checking: Dict[str, float] = {}
+        self._sleep_after_stop: Set[str] = set()
+        self.sleepers: Dict[str, WakeListener] = {}
         self.ports: Dict[str, int] = {}  # the port each server was started with (settings may change meanwhile)
 
     # ------------------------------------------------------------------ state
@@ -141,6 +149,98 @@ class ServerRunner(QObject):
             self.status[key] = state
             self.state_changed.emit(key, state)
 
+    # ------------------------------------------------------------ idle shutdown
+
+    def set_sleep_enabled(self, key, enabled):
+        self.metas[key].sleep_when_empty = enabled
+        if not enabled:
+            self._sleep_after_stop.discard(key)
+        self._reset_idle(key)
+
+    def _reset_idle(self, key):
+        self._checking.pop(key, None)
+        timer = self._idle.get(key)
+        if timer:
+            timer.stop()
+        meta = self.metas.get(key)
+        if (self.state(key) != RUNNING or not meta or meta.sleep_when_empty is not True
+                or self.players.get(key) or self.quitting):
+            return
+        if timer is None:
+            timer = self._idle[key] = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setTimerType(Qt.PreciseTimer)
+            timer.timeout.connect(lambda: self._check_empty(key))
+        timer.start(meta.sleep_minutes * 60_000)
+
+    def _check_empty(self, key):
+        self._reset_idle(key)  # retry later on missing, translated or overridden list output
+        timer = self._idle.get(key)
+        if not timer or not timer.isActive() or key in self.busy or not self.is_running(key):
+            return
+        proc = self.procs[key]
+        if proc.bytesAvailable():
+            self._read(key, proc)
+        if timer.isActive() and proc.write(b"list\n") == 5:
+            stamp = self._checking[key] = time.monotonic()
+            QTimer.singleShot(10_000, lambda: self._expire_check(key, stamp))
+
+    def _expire_check(self, key, stamp):
+        if self._checking.get(key) == stamp:
+            self._checking.pop(key)
+
+    def _confirmed_empty(self, key, stamp):
+        # Drain the whole batch before acting: a join may follow the list response.
+        if self._checking.get(key) != stamp or time.monotonic() - stamp > 10:
+            return
+        proc = self.procs[key]
+        if proc.bytesAvailable():
+            self._read(key, proc)
+        if (self._checking.get(key) != stamp or self.players.get(key) or self.quitting
+                or key in self.busy or self.state(key) != RUNNING or not self.is_running(key)):
+            return
+        try:
+            meta = srv.ServerMeta.load(Path(key))
+            if meta.sleep_when_empty is not True or not meta.properties_path.is_file():
+                return
+            WakeListener.endpoint(meta.properties())
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            self.system_line(key, t("Could not wait for connections: {err}", err=str(exc)))
+            return
+        self.stop(key, sleeping=True)
+
+    def _listen(self, key):
+        listener = WakeListener(self)
+        try:
+            meta = srv.ServerMeta.load(Path(key))
+            if meta.sleep_when_empty is not True or not meta.properties_path.is_file():
+                listener.close()
+                return False
+            listener.bind_server(meta.properties())
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            listener.close()
+            self.system_line(key, t("Could not wait for connections: {err}", err=str(exc)))
+            return False
+        self.sleepers[key] = listener
+        self.pending.add(key)  # protect the world from changes until Stop
+        listener.requested.connect(lambda: self._wake(key, listener))
+        return True
+
+    def _wake(self, key, listener):
+        if self.quitting or self.sleepers.get(key) is not listener:
+            return
+        if key in self.busy:  # wait for the automatic backup
+            QTimer.singleShot(500, lambda: self._wake(key, listener))
+            return
+        self._release_listener(key)
+        self.wake_requested.emit(key)
+
+    def _release_listener(self, key):
+        listener = self.sleepers.pop(key, None)
+        if listener is not None:
+            self.pending.discard(key)
+            listener.close()
+
     # ----------------------------------------------------------------- output
 
     def _emit_line(self, key: str, text: str):
@@ -150,6 +250,7 @@ class ServerRunner(QObject):
         self.line.emit(key, text)
         if self.state(key) == STARTING and DONE_RE.search(text):
             self._set_state(key, RUNNING)
+            self._reset_idle(key)
             self._last_autosave[key] = time.time()  # count the interval from when it's ready
             meta = self.metas.get(key)
             cmd = srv.spawn_chunk_command(meta) if meta and meta.memory_saver else None
@@ -158,16 +259,23 @@ class ServerRunner(QObject):
                 self.send(key, cmd)
         m = LOGIN_RE.search(text)
         if m:
+            self._reset_idle(key)
             self.player_ips.setdefault(key, {})[m.group(1)] = m.group(2)
         m = JOIN_RE.search(text)
         if m:
             self.players.setdefault(key, set()).add(m.group(1))
+            self._reset_idle(key)
             self.players_changed.emit(key)
         m = LEFT_RE.search(text)
         if m:
             self.players.setdefault(key, set()).discard(m.group(1))
             self.player_ips.get(key, {}).pop(m.group(1), None)
+            self._reset_idle(key)
             self.players_changed.emit(key)
+
+        if self._checking and key in self._checking and EMPTY_RE.fullmatch(text):
+            stamp = self._checking[key]
+            QTimer.singleShot(0, lambda: self._confirmed_empty(key, stamp))
 
     def system_line(self, key: str, text: str):
         """A message from this app shown in the console."""
@@ -188,7 +296,7 @@ class ServerRunner(QObject):
 
     def start(self, meta: srv.ServerMeta) -> None:
         key = str(meta.folder)
-        if self.is_running(key):
+        if self.is_running(key) or key in self.sleepers or self.quitting:
             return
         cmd = srv.launch_command(meta)  # ServerError if Java is missing
         srv.write_start_scripts(meta)
@@ -271,7 +379,15 @@ class ServerRunner(QObject):
             QTimer.singleShot(800, again)  # "save and restart": start it again once it really stopped
         self.players[key] = set()
         self.players_changed.emit(key)
-        self._set_state(key, STOPPED)
+        self._checking.pop(key, None)
+        if key in self._idle:
+            self._idle[key].stop()
+        sleep = key in self._sleep_after_stop
+        self._sleep_after_stop.discard(key)
+        if sleep and code == 0 and self.exits[key] == "stopped" and not self.quitting and self._listen(key):
+            self._set_state(key, SLEEPING)
+        else:
+            self._set_state(key, STOPPED)
 
     def _error(self, key: str, proc: QProcess, err):
         if err == QProcess.FailedToStart:
@@ -295,10 +411,17 @@ class ServerRunner(QObject):
 
     STOP_PATIENCE_MS = 60_000  # big worlds take a while to save; after this, offer a force stop
 
-    def stop(self, key: str) -> None:
+    def stop(self, key: str, sleeping: bool = False) -> None:
         """Ask the server to save and stop. Pressing it again re-sends "stop" (it is never ignored)."""
+        self._sleep_after_stop.discard(key)
+        if self.state(key) == SLEEPING:
+            self._release_listener(key)
+            self._set_state(key, STOPPED)
+            return
         if not self.is_running(key):
             return
+        if sleeping:
+            self._sleep_after_stop.add(key)
         state = self.state(key)
         if state == STARTING:
             # Minecraft reads the console only once it's up: the command waits, it isn't lost
@@ -355,16 +478,27 @@ class ServerRunner(QObject):
         """Drop everything kept for a deleted server, so a new one in the same folder starts clean."""
         if self.is_running(key):
             return
+        self._release_listener(key)
+        timer = self._idle.pop(key, None)
+        if timer:
+            timer.stop()
+            timer.deleteLater()
+        self._checking.pop(key, None)
         if self.procs.get(key) is not None:
             self.procs[key].deleteLater()
         for store in (self.logs, self.players, self.player_ips, self.started_at, self._counted_until,
                       self._totals, self.metas, self.ports, self.exits, self.run_log, self._partial, self._decoders, self.status, self.procs):
             store.pop(key, None)
 
+    def cancel_sleepers(self):
+        self.quitting = True
+        for key in list(self.sleepers):
+            self.stop(key)
+
     def request_stop_all(self) -> None:
         """Ask every running server to save and stop, without waiting."""
         self._restart.clear()  # quitting: nothing starts again
-        self.quitting = True
+        self.cancel_sleepers()
         for key in list(self.procs):
             if self.is_running(key) and self.state(key) != STOPPING:
                 self.system_line(key, t("Stopping: saving the world..."))

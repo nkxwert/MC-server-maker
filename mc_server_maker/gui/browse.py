@@ -202,6 +202,14 @@ class ModrinthBrowser(QWidget):
         super().showEvent(event)
         self._ensure_loaded()
 
+    def search_for(self, query):
+        """Queue exactly one search when this browser becomes visible."""
+        self.query.setText(query)
+        self._debounce.stop()
+        self._loaded_for = None
+        if self.isVisible():
+            self._ensure_loaded()
+
     def _ensure_loaded(self):
         if not self.meta or not modrinth.supported(self.meta):
             return

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -47,7 +48,8 @@ from mc_server_maker.core.settings import AppSettings
 from mc_server_maker.gui import anim, theme
 from mc_server_maker.gui.anim import FadeInDialog
 from mc_server_maker.gui.create_dialog import CreateServerDialog
-from mc_server_maker.gui.runner import RUNNING, STARTING, STOPPED, STOPPING, ServerRunner
+from mc_server_maker.gui.easy import Banner, EasyPage
+from mc_server_maker.gui.runner import RUNNING, SLEEPING, STARTING, STOPPED, STOPPING, ServerRunner
 from mc_server_maker.gui import tabs as tabs_mod
 from mc_server_maker.gui.tabs import (
     AddonsTab,
@@ -70,6 +72,7 @@ _after_start: dict = {}  # server folder -> meta: tunnel/UPnP to do once its Jav
 
 def state_text(state: str):
     return {
+        SLEEPING: (t("Waiting for login"), theme.C["warn"]),
         STOPPED: (t("Stopped"), theme.C["muted"]),
         STARTING: (t("Starting..."), theme.C["warn"]),
         RUNNING: (t("Running"), theme.C["ok"]),  # green = on, separate from the blue accent
@@ -172,7 +175,7 @@ class PreferencesPage(QWidget):
     """App settings as a page in the main window (not a separate window): Save / Cancel return
     to where the user was."""
 
-    def __init__(self, settings: AppSettings, on_check_updates=None, servers=None, on_save=None, on_close=None):
+    def __init__(self, settings: AppSettings, on_check_updates=None, servers=None, on_save=None, on_close=None, server_key=""):
         super().__init__()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -191,6 +194,35 @@ class PreferencesPage(QWidget):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(24, 8, 24, 24)
         form = form_layout()
+        self.interface = QComboBox()
+        self.interface.addItem(t("Easy mode"), "easy")
+        self.interface.addItem(t("Advanced mode"), "advanced")
+        self.interface.setCurrentIndex(self.interface.findData(settings.interface))
+        form.addRow(t("Interface"), with_note(self.interface, t(
+            "Easy puts common settings on one page. Advanced shows all management tabs.")))
+        self.server_key = server_key
+        self.background = settings.backgrounds.get(server_key, "")
+        if server_key:
+            background_row = QHBoxLayout()
+            choose = QPushButton()
+            reset = QPushButton(t("Default"))
+
+            def select_image(path):
+                self.background = path
+                choose.setText(Path(path).name if path else t("Choose image"))
+                choose.setToolTip(path)
+
+            def browse():
+                path, _ = QFileDialog.getOpenFileName(self, t("Choose image"), "", t("Images") + " (*.png *.jpg *.jpeg)")
+                if path:
+                    select_image(path)
+
+            select_image(self.background if isinstance(self.background, str) else "")
+            choose.clicked.connect(browse)
+            reset.clicked.connect(lambda: select_image(""))
+            background_row.addWidget(choose)
+            background_row.addWidget(reset)
+            form.addRow(t("Easy mode background"), background_row)
         self.theme = QComboBox()
         self.theme.addItem(t("Dark"), "dark")
         self.theme.addItem(t("Light"), "light")
@@ -391,6 +423,7 @@ class MainWindow(QMainWindow):
         self._replaced = False
         self._prefs_page = None  # app settings page while it's open
         self.runner.state_changed.connect(self._on_state_changed)
+        self.runner.wake_requested.connect(self._wake_server)
         self.runner.process_started.connect(self._process_started)
         self.runner.stop_slow.connect(self._stop_slow)
         self.servers: List[srv.ServerMeta] = []
@@ -471,6 +504,9 @@ class MainWindow(QMainWindow):
         hl = QHBoxLayout(header)
         hl.setContentsMargins(24, 16, 24, 12)
         hl.setSpacing(12)
+        self.home_button = set_kind(QPushButton("← " + t("Back")), "ghost")
+        self.home_button.clicked.connect(self._home)
+        hl.addWidget(self.home_button)
         self.h_icon = QLabel()
         self.h_icon.setFixedSize(44, 44)
         hl.addWidget(self.h_icon)
@@ -549,13 +585,48 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(detail)
         root_layout.addWidget(self.stack, 1)
 
+        self.easy = None
+        self._apply_interface()
         theme.flatten_groups(self)
         self.reload(select_folder)
+
+    def _apply_interface(self):
+        simple = self.settings.interface == "easy"
+        if simple and self.easy is None:
+            self.easy = EasyPage(self)
+            self.stack.addWidget(self.easy)
+        self.home_button.setVisible(simple)
+        self.welcome_banner.setVisible(simple)
+        self.tabs.tabBar().setVisible(not simple)
+        self.side.setVisible(not simple and bool(self.servers))
+
+    def _finish_edits(self):
+        if self.meta and self.settings_tab.has_unsaved():
+            choice = self._ask_unsaved()
+            if choice == "save":
+                self.settings_tab.save()
+                return not self.settings_tab.has_unsaved()
+            if choice != "discard":
+                return False
+            self.settings_tab.refresh()
+        return True
+
+    def _home(self):
+        if self._finish_edits():
+            self._update_header()
+            self.easy.refresh()
+            self.stack.setCurrentWidget(self.easy)
 
     def _empty_page(self) -> QWidget:
         page = QWidget()
         v = QVBoxLayout(page)
         v.addStretch()
+        self.welcome_banner = Banner()
+        self.welcome_banner.setFixedHeight(155)
+        self.welcome_banner.setMaximumWidth(880)
+        banner_row = QHBoxLayout()
+        banner_row.addWidget(self.welcome_banner)
+        v.addLayout(banner_row)
         icon = QLabel()
         icon.setPixmap(theme.icon_pixmap(paths.resource("icon.png"), 88))
         icon.setAlignment(Qt.AlignCenter)
@@ -619,7 +690,7 @@ class MainWindow(QMainWindow):
             self.list.setCurrentRow(row)  # while signals are blocked: _select runs once, below
         self.list.blockSignals(False)
         # no servers yet: just the welcome page in the middle, no sidebar
-        if self.side.isHidden() == bool(self.servers):  # isHidden: works before the window is shown
+        if self.settings.interface != "easy" and self.side.isHidden() == bool(self.servers):  # isHidden: works before the window is shown
             # the first server appears (or the last one is gone): blend the whole window over
             anim.crossfade(self.centralWidget(), lambda: self.side.setVisible(bool(self.servers)))
         if self.servers:
@@ -685,12 +756,17 @@ class MainWindow(QMainWindow):
                         QTimer.singleShot(0, lambda: self._select_folder(target))
                 return
         in_prefs = self._prefs_page is not None and self.stack.currentWidget() is self._prefs_page
-        changed = self.meta is None or self.meta.folder != self.servers[row].folder or self.stack.currentIndex() != 1
+        simple = self.settings.interface == "easy"
+        changed = self.meta is None or self.meta.folder != target
+        show_home = simple and (changed or self.stack.currentIndex() != 1)
         if changed and not in_prefs:  # switching servers blends the old one into the new one
             anim.crossfade(self.stack)
         self.meta = self.servers[row]
         if not in_prefs:
-            self.stack.setCurrentIndex(1)
+            if show_home:
+                self.stack.setCurrentWidget(self.easy)
+            else:
+                self.stack.setCurrentIndex(1)
         # Plugins / Mods tab only for software that supports them
         label = addons.kind_label(self.meta)
         idx = self.tabs.indexOf(self.addons_tab)
@@ -710,6 +786,8 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001 - keep the other tabs usable
                 traceback.print_exc()
                 failed.append(self.tabs.tabText(self.tabs.indexOf(tab)))
+        if simple:
+            self.easy.refresh()
         if failed:
             QTimer.singleShot(0, lambda: QMessageBox.warning(self, APP_NAME, t(
                 "Some settings of '{name}' couldn't be loaded ({tabs}). Check its server.properties.",
@@ -724,9 +802,13 @@ class MainWindow(QMainWindow):
             self._show_addon_dot()
 
     def _go_tab(self, tab):
+        if tab is self.settings_tab and self.settings.interface == "easy" and self.meta:
+            self.settings_tab.set_server(self.meta)
         if self.tabs.currentWidget() is not tab:
             anim.crossfade(self.tabs, ms=anim.FAST)
             self.tabs.setCurrentWidget(tab)
+        if self.settings.interface == "easy" and self._prefs_page is None:
+            self.stack.setCurrentIndex(1)
 
     def _update_header(self):
         m = self.meta
@@ -744,14 +826,16 @@ class MainWindow(QMainWindow):
             + html.escape(t("Memory {n} GB", n=m.ram_mb // 1024)))
         running = self.runner.is_running(self.key)
         self.btn_start.setEnabled(not running and self.key not in self.runner.pending)
-        self.btn_stop.setEnabled(running)  # while stopping too: pressing again re-sends "stop"
+        self.btn_stop.setEnabled(running or state == SLEEPING)  # while stopping too: pressing again re-sends "stop"
         self.btn_stop.setText(t("Stopping...") if state == STOPPING else t("Stop"))
         self.btn_stop_more.setEnabled(running)
         self.act_kill.setEnabled(running)
         self.act_restart.setEnabled(running and state != STOPPING)
+        if self.settings.interface == "easy":
+            self.easy.on_state(text)
 
     def _on_state_changed(self, key: str, state: str):
-        if state == STOPPED:
+        if state in (STOPPED, SLEEPING):
             _after_start.pop(key, None)
             for m in self.servers:
                 if str(m.folder) == key and srv.end_offline_session(m):
@@ -759,7 +843,7 @@ class MainWindow(QMainWindow):
                     if key == self.key:
                         self.settings_tab.set_server(self.meta)  # show the restored setting
             for m in self.servers:
-                if str(m.folder) == key and m.upnp:
+                if state == STOPPED and str(m.folder) == key and (m.upnp or key in _opened_ports):
                     self._close_auto_port(m)
             from mc_server_maker.gui import manage
 
@@ -786,7 +870,7 @@ class MainWindow(QMainWindow):
             self.stack.removeWidget(self._prefs_page)
             self._prefs_page.deleteLater()
         page = PreferencesPage(self.settings, lambda: self.check_updates(manual=True), self.servers,
-                               on_save=self._save_preferences, on_close=self._close_preferences)
+                               on_save=self._save_preferences, on_close=self._close_preferences, server_key=self.key)
         page.free_space.clicked.connect(lambda: self.clean_duplicates(ask_first=False))
         self._prefs_page = page
         self.stack.addWidget(page)
@@ -799,11 +883,18 @@ class MainWindow(QMainWindow):
             return
         self._prefs_page = None
         back = 1 if self.servers and self.meta else 0
+        if back and self.settings.interface == "easy":
+            back = self.stack.indexOf(self.easy)
         anim.crossfade(self.stack, lambda: self.stack.setCurrentIndex(back))
         self.stack.removeWidget(page)
         page.deleteLater()
 
     def _save_preferences(self, dlg):
+        interface = dlg.interface.currentData()
+        if interface != self.settings.interface or dlg.language.currentData() != self.settings.language:
+            if not self._finish_edits():
+                return
+        previous = vars(self.settings).copy()
         if autostart.supported():
             on = dlg.autostart.isChecked()
             self.settings.autostart_server = dlg.autostart_server.currentData() if on else ""
@@ -813,17 +904,31 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, t("Startup"), t("Couldn't change the Windows startup setting: {err}", err=e))
         new_theme, new_lang = dlg.theme.currentData(), dlg.language.currentData()
         changed_lang = new_lang != self.settings.language
+        self.settings.interface = interface
+        if dlg.server_key:
+            self.settings.backgrounds = self.settings.backgrounds.copy()
+            if dlg.background:
+                self.settings.backgrounds[dlg.server_key] = dlg.background
+            else:
+                self.settings.backgrounds.pop(dlg.server_key, None)
         self.settings.theme, self.settings.language = new_theme, new_lang
         self.settings.low_resource = dlg.low_resource.isChecked()
         self.settings.notify_app_updates = dlg.notify_app.isChecked()
         self.settings.notify_addon_updates = dlg.notify_addons.isChecked()
         self.settings.my_repos = github_addons.clean_repos(dlg.my_repos.text())
-        self.settings.save()
+        try:
+            self.settings.save()
+        except OSError as exc:
+            vars(self.settings).update(previous)
+            QMessageBox.warning(self, t("Save"), str(exc))
+            return
+        self._apply_interface()
         apply_low_resource(self.runner, self.settings.low_resource)
         if changed_lang:
             set_language(new_lang)  # before theme.apply: the font depends on the language
             install_qt_translation(QApplication.instance(), new_lang)
-        theme.apply(QApplication.instance(), new_theme)
+        if changed_lang or new_theme != previous["theme"] or interface != previous["interface"]:
+            theme.apply(QApplication.instance(), new_theme, interface)
         tabs_mod._formats.clear()  # cached line colors belong to the old theme
         self.console_tab.refresh()  # log lines carry their colors: draw them again in the new theme
         self._close_preferences()
@@ -1059,7 +1164,7 @@ class MainWindow(QMainWindow):
                 UpdateDialog(self, t("What's new"), t("Updated to v{v}", v=APP_VERSION), notes).exec()
 
     def create_server(self):
-        dlg = CreateServerDialog(self)
+        dlg = CreateServerDialog(self, simple=self.settings.interface == "easy")
         while True:  # a failed attempt goes back to the filled-in form, nothing has to be typed again
             if not dlg.exec() or not dlg.options:
                 return
@@ -1071,6 +1176,8 @@ class MainWindow(QMainWindow):
         if task_dlg.succeeded():
             meta = task_dlg.result_value
             self.reload(select_folder=meta.folder)
+            if self.settings.interface == "easy":
+                return
             QMessageBox.information(
                 self,
                 t("Done"),
@@ -1078,7 +1185,19 @@ class MainWindow(QMainWindow):
                   "To play with friends in other homes, see the Network tab.", name=meta.name),
             )
 
-    def start_server(self, meta=None, interactive: bool = True):
+    def _wake_server(self, key):
+        try:
+            meta = srv.ServerMeta.load(Path(key))
+            if (not self.runner.quitting and not _quitting["now"] and meta.sleep_when_empty is True
+                    and meta.properties_path.is_file() and not meta.offline_session):
+                self.start_server(meta, interactive=False, waking=True)
+        except (OSError, ValueError, TypeError, AttributeError, srv.ServerError) as exc:
+            self.runner.system_line(key, t("Could not start the server: {err}", err=str(exc)))
+        finally:
+            if self.runner.state(key) == SLEEPING:
+                self.runner.stop(key)
+
+    def start_server(self, meta=None, interactive: bool = True, waking: bool = False):
         """interactive=False (Windows sign-in, restart): only real problems may stop it with a question."""
         meta = meta or self.meta  # (the button passes False)
         if not meta:
@@ -1096,18 +1215,23 @@ class MainWindow(QMainWindow):
                           and (m.launch or {}).get("dir") == shared
                           and self.runner.state(str(m.folder)) == STARTING), None)
             if other:
+                if waking:
+                    raise srv.ServerError(t("Wait until the current task on this server is finished."))
                 QMessageBox.information(self, t("Start"), t(
                     "'{name}' uses the same server files and is still starting. Start this one when it's ready.",
                     name=other.name))
                 return
-        if srv.shared_jar_missing(meta):  # e.g. a server copied from another PC
+        if srv.shared_jar_missing(meta):
+            if waking:
+                raise srv.ServerError(t("Server files missing. Start manually to repair."))
+
             dlg = TaskDialog(self, t("Downloading {name} {v}...", name=meta.software_name, v=meta.mc_version),
                              lambda task: srv.restore_shared_jar(meta, task))
             dlg.exec()
             if not dlg.succeeded():
                 return
         try:
-            if srv.fix_default_whitelist(meta):
+            if not waking and srv.fix_default_whitelist(meta):
                 self.runner.system_line(key, t(
                     "The whitelist was on by the game's default but nobody was on it, so it's off now. "
                     "Turn it on in Settings or Players if you want it."))
@@ -1115,11 +1239,11 @@ class MainWindow(QMainWindow):
                     self.settings_tab.set_server(self.meta)
         except OSError:
             pass
-        if not self._preflight(meta, interactive):
+        if not self._preflight(meta, interactive, waking):
             return
         srv.end_offline_session(meta)  # left over if the app closed while an offline run was going
-        if not meta.properties().get_bool("online-mode", True):
-            self._launch(meta)
+        if waking or not meta.properties().get_bool("online-mode", True):
+            self._launch(meta, waking=waking)
             return
         # Online mode needs Mojang's sign-in servers. Without internet nobody could join
         # ("Authentication servers are down"), so offer an offline run first.
@@ -1131,7 +1255,7 @@ class MainWindow(QMainWindow):
             self.runner.pending.discard(key)
             win = current_window() or self  # the window may have been rebuilt (language change)
             win._refresh_tabs()
-            if not meta.folder.exists():
+            if win.runner.quitting or _quitting["now"] or not meta.folder.exists():
                 return  # deleted meanwhile
             if win.key == key:
                 win._update_header()  # re-enable Start (the selected meta may be a newer object)
@@ -1145,7 +1269,7 @@ class MainWindow(QMainWindow):
 
         run_async(lambda task: network.has_internet(), checked, lambda m: checked(True))
 
-    def _preflight(self, meta: srv.ServerMeta, interactive: bool = True) -> bool:
+    def _preflight(self, meta: srv.ServerMeta, interactive: bool = True, waking: bool = False) -> bool:
         """Port taken, too little memory or disk: say so before starting. False = don't start."""
         key = str(meta.folder)
         try:
@@ -1162,6 +1286,8 @@ class MainWindow(QMainWindow):
                 except OSError:
                     pass
         issues = preflight.check(port, meta.ram_mb, meta.folder, running, others)
+        if waking and any(i.error for i in issues):
+            raise srv.ServerError(" ".join(i.title for i in issues if i.error))
         if not interactive and not any(i.error for i in issues):
             for i in issues:  # nobody may be at the PC: note warnings in the console instead
                 self.runner.system_line(key, f"{i.title}. {i.detail}")
@@ -1266,18 +1392,20 @@ class MainWindow(QMainWindow):
             return None
         return clicked is offline
 
-    def _launch(self, meta: srv.ServerMeta):
+    def _launch(self, meta: srv.ServerMeta, waking=False):
         key = str(meta.folder)
         try:
             self.runner.start(meta)
         except (srv.ServerError, OSError) as e:
             srv.end_offline_session(meta)
+            if waking:
+                raise
             QMessageBox.warning(self, t("Start"), str(e))
             return
         if self.runner.state(key) == STOPPED:  # Java couldn't be started: no tunnel/port for it
             srv.end_offline_session(meta)
             return
-        if self.key == key:
+        if self.key == key and not waking and self.settings.interface != "easy":
             self.tabs.setCurrentWidget(self.console_tab)
         if meta.offline_session:
             self.runner.system_line(key, t(
@@ -1295,14 +1423,20 @@ class MainWindow(QMainWindow):
         if meta.tunnel and not self.tunnel.is_active():
             self.runner.system_line(key, t("Starting the playit.gg tunnel..."))
             self.tunnel.start()
+        if not meta.upnp and key in _opened_ports:
+            self._close_auto_port(meta)
         if meta.upnp:
             port = self.runner.port(key, meta)
             udp = udp_ports(meta)
+            if _opened_ports.get(key) == (port, udp):
+                return  # kept open while waiting for login
+            if key in _opened_ports:
+                self._close_auto_port(meta)
             _opened_ports[key] = (port, udp)
             self.runner.system_line(key, t("Opening router port {port} (UPnP)...", port=port))
 
             def done(res):
-                if not self.runner.is_running(key):  # stopped while the router was being asked
+                if not self.runner.is_running(key) and key not in self.runner.sleepers:  # stopped while the router was being asked
                     self._close_auto_port(meta)
                     return
                 msg = t("Port {port} open — friends in other homes can join.", port=res.port)
@@ -1354,8 +1488,13 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, t("Rename"), t("Server name:"), text=meta.name)
         name = name.strip()
         if ok and name and name != meta.name:
-            meta.name = name
-            meta.save()
+            try:
+                saved = srv.ServerMeta.load(meta.folder)
+                saved.name = name
+                saved.save()
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                QMessageBox.warning(self, t("Rename"), str(exc))
+                return
             self.reload()
 
     def duplicate_server(self, meta: srv.ServerMeta):
@@ -1410,7 +1549,7 @@ class MainWindow(QMainWindow):
         files = jar_paths(event.mimeData())
         if files and self.meta and addons.kind_label(self.meta):
             event.acceptProposedAction()
-            self.tabs.setCurrentWidget(self.addons_tab)
+            self._go_tab(self.addons_tab)
             self.addons_tab.add_files(files)
 
     def _stop_slow(self, key: str):
@@ -1434,10 +1573,10 @@ class MainWindow(QMainWindow):
                 self._detach()
             event.accept()
             return
-        if self.runner.any_running():
+        if self.runner.any_running() or self.runner.sleepers:
             box = QMessageBox(self)
             box.setWindowTitle(t("Quit"))
-            box.setText(t("A server is running."))
+            box.setText(t("A server is running.") if self.runner.any_running() else t("Waiting for login"))
             keep = box.addButton(t("Keep running in background"), QMessageBox.AcceptRole)
             stop = box.addButton(t("Stop server and quit"), QMessageBox.DestructiveRole)
             box.addButton(t("Cancel"), QMessageBox.RejectRole)
@@ -1476,6 +1615,7 @@ class MainWindow(QMainWindow):
 
     def _detach(self):
         self.runner.state_changed.disconnect(self._on_state_changed)
+        self.runner.wake_requested.disconnect(self._wake_server)
         self.runner.process_started.disconnect(self._process_started)
         self.runner.stop_slow.disconnect(self._stop_slow)
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -1596,6 +1736,8 @@ def quit_app(win: Optional[MainWindow] = None) -> bool:
     if runner and (runner.any_running() or manage.auto_backups_running()):
         if win is None or not wait_for_stop(win):
             return False
+    if runner:
+        runner.cancel_sleepers()
     if win and win.tunnel:
         win.tunnel.stop()
     wait_all()
@@ -1796,7 +1938,7 @@ def main():
     app.setApplicationName(APP_NAME)
     install_qt_translation(app, settings.language)
     app.setQuitOnLastWindowClosed(False)  # the tray keeps the app alive
-    theme.apply(app, settings.theme)
+    theme.apply(app, settings.theme, settings.interface)
     runner = ServerRunner(app)
     apply_low_resource(runner, settings.low_resource)
     _make_tray(app)
@@ -1808,7 +1950,7 @@ def main():
     # Windows logoff/shutdown or any other way out of the event loop: still stop servers with a save
     def session_end(*_a):
         _quitting["now"] = True  # no automatic backup or restart now: the process ends right after
-        runner.quitting = True
+        runner.cancel_sleepers()
         if runner.any_running():
             runner.stop_all(20000)
 

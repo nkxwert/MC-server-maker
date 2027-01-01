@@ -68,14 +68,19 @@ class ServerMeta:
     auto_backup_keep: int = 5  # how many automatic backups to keep (the others are never deleted)
     whitelist_checked: bool = False  # the game's own "whitelist on" default was looked at once
     folder: Path = field(default=None, compare=False)
+    sleep_when_empty: bool = False
+    sleep_minutes: int = 5
 
     def save(self) -> None:
-        data = asdict(self)
+        data = {**getattr(self, "_extra", {}), **asdict(self)}
         data.pop("folder")
         path = self.folder / META_FILE
         tmp = path.with_name(META_FILE + ".tmp")  # never leave a half-written file after a crash
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        try:
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     @classmethod
     def load(cls, folder: Path) -> "ServerMeta":
@@ -87,7 +92,11 @@ class ServerMeta:
                     known[k] = int(known[k])
                 except (TypeError, ValueError):
                     known.pop(k)
-        return cls(**known, folder=Path(folder))
+        meta = cls(**known, folder=Path(folder))
+        if type(meta.sleep_minutes) is not int or not 1 <= meta.sleep_minutes <= 180:
+            meta.sleep_minutes = 5
+        meta._extra = {k: v for k, v in data.items() if k not in cls.__dataclass_fields__}
+        return meta
 
     @property
     def properties_path(self) -> Path:
@@ -129,6 +138,7 @@ class CreateOptions:
     port: int = 25565
     eula_accepted: bool = False
     bedrock: bool = False  # install Geyser + Floodgate (Paper/Purpur)
+    sleep_when_empty: bool = False
 
 
 # ------------------------------------------------------------ server list
@@ -519,6 +529,7 @@ def create_server(opts: CreateOptions, task: Optional[Task] = None) -> ServerMet
 
         meta = ServerMeta(
             name=opts.name,
+            sleep_when_empty=opts.sleep_when_empty,
             software=opts.software,
             mc_version=opts.mc_version,
             build=result.get("build", ""),

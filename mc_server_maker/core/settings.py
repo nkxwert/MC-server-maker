@@ -41,6 +41,9 @@ class AppSettings:
     notify_addon_updates: bool = False  # look for plugin/mod updates when the app starts
     my_repos: list = field(default_factory=lambda: ["nkxwert/fh-mc"])  # your plugins on GitHub
 
+    interface: str = "advanced"
+    backgrounds: dict = field(default_factory=dict)  # server folder -> local image; never exported with a world
+
     @property
     def path(self):
         return paths.BASE_DIR / "settings.json"
@@ -50,14 +53,21 @@ class AppSettings:
         s = cls()
         if not s.path.exists():  # first run: speak the system's language
             s.language = system_language()
+            s.interface = "easy"
+            return s
         try:
             data = json.loads(s.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return s
+            s._extra = {k: v for k, v in data.items() if k not in cls.__dataclass_fields__}
             for k, default in asdict(cls()).items():
                 v = data.get(k)
                 if isinstance(v, type(default)):
                     if isinstance(v, list):  # a hand-edited file: keep only text entries
                         v = [x for x in v if isinstance(x, str)]
                     setattr(s, k, v)
+            if s.interface not in ("easy", "advanced"):
+                s.interface = "advanced"
         except (OSError, ValueError):
             pass
         return s
@@ -65,5 +75,9 @@ class AppSettings:
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")  # a crash mid-write keeps the old settings
-        tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        data = {**getattr(self, "_extra", {}), **asdict(self)}
+        try:
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.replace(tmp, self.path)
+        finally:
+            tmp.unlink(missing_ok=True)

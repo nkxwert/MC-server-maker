@@ -45,6 +45,14 @@ QSS = """
 * {{ outline: 0; }}
 QWidget {{ color: {text}; font-size: 10.5pt; }}
 QMainWindow, QDialog {{ background: {bg}; }}
+QFrame#EasyCard {{ background: {surface}; border: 1px solid {border}; border-radius: 15px; }}
+#EasyBadge {{ background: {accent_soft}; color: {accent}; border-radius: 6px; padding: 4px 9px; }}
+#EasyHint {{ color: {muted}; font-size: 9pt; }}
+#EasyHero QLabel {{ color: white; background: transparent; }}
+#EasyHero QLabel#HeroTitle {{ font-size: 23pt; font-weight: bold; }}
+#EasyHero QLabel#HeroStatus {{ font-weight: bold; }}
+#EasyHero QPushButton[kind="ghost"] {{ color: white; background: rgba(10,22,43,165); }}
+#EasyHero QPushButton[kind="ghost"]:hover {{ background: #2d4264; }}
 QToolTip {{ background: {surface}; color: {text}; border: 1px solid {border}; padding: 4px 6px; }}
 QMenu {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 4px; }}
 QMenu::item {{ padding: 6px 14px; border-radius: 4px; }}
@@ -278,18 +286,30 @@ def icon_pixmap(path, size: int, smooth: bool = True) -> QPixmap:
     return pix
 
 
-def apply(app: QApplication, mode: str = "dark") -> None:
-    colors = THEMES.get(mode, DARK)
+def apply(app: QApplication, mode: str = "dark", interface: str = "easy") -> None:
+    colors = THEMES.get(mode, DARK).copy()
+    if interface == "advanced":
+        colors.update(button="#7441cc", button_hover="#6433b6")
+        if mode == "light":
+            colors.update(accent="#7136c6", accent_hover="#6029ae", accent_soft="#ede5fc", info="#7136c6")
+        else:
+            colors.update(bg="#131119", surface="#1b1922", surface2="#252130", surface3="#302a3d",
+                          hover="#362e48", border="#393248", accent="#b89aff", accent_hover="#c8b1ff",
+                          accent_soft="#32264d", info="#bca1ff", console_bg="#0e0c14")
     C.clear()
     C.update(colors)
-    app.setStyle("Fusion")
+    if not app.property("bartizanStyled"):
+        app.setStyle("Fusion")
+        app.setWindowIcon(app_icon())
+        app.setProperty("bartizanStyled", True)
     font = QFont()
     korean = ["Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR"]
     # Korean UI: a Korean font first so Hangul and Latin share one consistent look
     families = korean + ["Segoe UI"] if language() == "ko" else ["Segoe UI"] + korean
     font.setFamilies(families + ["sans-serif"])
     font.setPointSizeF(10.5)
-    app.setFont(font)
+    if app.font() != font:
+        app.setFont(font)
     pal = QPalette()
     for role, key in (
         (QPalette.Window, "bg"),
@@ -310,7 +330,6 @@ def apply(app: QApplication, mode: str = "dark") -> None:
     app.setPalette(pal)
     app.setStyleSheet(QSS.format(**colors, mono=MONO, check=paths.resource("check.svg").as_posix(),
                                  **_arrows(colors)))
-    app.setWindowIcon(app_icon())
 
 
 def set_kind(button, kind: str):

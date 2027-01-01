@@ -112,3 +112,47 @@ def external_check(address: str, bedrock: bool = False) -> CheckResult:
         version=str(data.get("version", "")),
         players=f"{players.get('online', 0)}/{players.get('max', 0)}",
     )
+
+
+def login_request(data: bytes) -> Optional[bool]:
+    """Java handshake followed by Login Start. None means wait for more bytes."""
+    def number(buf, pos):
+        value = 0
+        for shift in range(0, 35, 7):
+            byte = buf[pos]
+            pos += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value, pos
+        raise ValueError
+
+    def frame(pos):
+        size, pos = number(data, pos)
+        if not 2 <= size <= 2048 or data[pos] != 0:
+            raise ValueError
+        if pos + size > len(data):
+            raise IndexError
+        return data[pos + 1:pos + size], pos + size
+
+    try:
+        hello, end = frame(0)
+        try:
+            _, pos = number(hello, 0)
+            length, pos = number(hello, pos)
+            if not length or pos + length + 3 != len(hello) or hello[-1] != 2:
+                return False  # status pings never start Java
+        except IndexError:
+            return False
+        login, _ = frame(end)
+        length = login[0]
+        return (1 <= length <= 16 and len(login) >= 1 + length
+                and all(33 <= c <= 126 for c in login[1:1 + length]))
+    except IndexError:
+        return None
+    except ValueError:
+        return False
+
+
+def login_disconnect(message: str) -> bytes:
+    reason = json.dumps({"text": message}, ensure_ascii=False).encode()
+    return _packet(0, _varint(len(reason)) + reason)

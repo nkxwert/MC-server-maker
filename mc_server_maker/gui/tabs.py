@@ -805,7 +805,11 @@ class PropertiesDialog(FadeInDialog):
             # only write what changed; untouched defaults stay out of the file
             if value != original:
                 self.props.set(key, value)
-        self.props.save()
+        try:
+            self.props.save()
+        except OSError as exc:
+            QMessageBox.warning(self, t("Save"), str(exc))
+            return
         self.accept()
 
 
@@ -903,6 +907,9 @@ class SettingsTab(ServerTab):
             "While the server runs, the world is saved at this interval, so less is lost if the PC "
             "shuts down suddenly. Saving takes a moment on big worlds."))
         form.addRow(t("Auto-save"), self.autosave)
+        self.sleep_when_empty = QCheckBox()
+        form.addRow("", with_help(self.sleep_when_empty, t(
+            "Keep Bartizan open. A Java login starts the server. Reconnect once it is ready. Stop cancels waiting.")))
         self.memory_saver = QCheckBox(t("Use less memory"))
         self.memory_saver.toggled.connect(self._memory_saver_toggled)
         form.addRow("", with_help(self.memory_saver, t(
@@ -964,7 +971,7 @@ class SettingsTab(ServerTab):
             w.textChanged.connect(self._update_save_bar)
         for spin in list(self._spins().values()) + [self.ram]:
             spin.valueChanged.connect(self._update_save_bar)
-        for cb in list(self.checks.values()) + [self.memory_saver]:
+        for cb in list(self.checks.values()) + [self.memory_saver, self.sleep_when_empty]:
             cb.toggled.connect(self._update_save_bar)
         for combo in (self.gamemode, self.difficulty, self.autosave):
             combo.currentIndexChanged.connect(self._update_save_bar)
@@ -1019,6 +1026,8 @@ class SettingsTab(ServerTab):
         for key, cb in self.checks.items():
             cb.setChecked(p.get_bool(key, defaults.get(key, False)))
         set_spin(self.ram, max(1, self.meta.ram_mb // 1024))
+        self.sleep_when_empty.setText(t("Sleep after {n} minutes without players", n=self.meta.sleep_minutes))
+        self.sleep_when_empty.setChecked(self.meta.sleep_when_empty is True)
         idx = self.autosave.findData(self.meta.autosave_minutes)
         if idx < 0:  # an interval not in the list (edited by hand): show it anyway
             self.autosave.addItem(t("Every {n} minutes", n=self.meta.autosave_minutes), self.meta.autosave_minutes)
@@ -1039,7 +1048,7 @@ class SettingsTab(ServerTab):
         state.update(motd=self.motd.toPlainText(), gamemode=self.gamemode.currentData(),
                      difficulty=self.difficulty.currentData(), _name=self.name.text(),
                      _ram=self.ram.value(), _saver=self.memory_saver.isChecked(),
-                     _autosave=self.autosave.currentData())
+                     _autosave=self.autosave.currentData(), _sleep=self.sleep_when_empty.isChecked())
         return state
 
     def _apply_form_state(self, state: dict):
@@ -1052,6 +1061,7 @@ class SettingsTab(ServerTab):
         self.difficulty.setCurrentIndex(self.difficulty.findData(state["difficulty"]))
         self.name.setText(state["_name"])
         self.ram.setValue(state["_ram"])
+        self.sleep_when_empty.setChecked(state["_sleep"])
         self.autosave.setCurrentIndex(max(0, self.autosave.findData(state["_autosave"])))
         self.memory_saver.blockSignals(True)
         self.memory_saver.setChecked(state["_saver"])
@@ -1204,21 +1214,36 @@ class SettingsTab(ServerTab):
                 p.set(key, state[key])
         if "white-list" in changed:
             p.set("enforce-whitelist", state["white-list"])
-        p.save()
+        if changed != {"_sleep"}:
+            p.save()
         self.meta.name = name
         if "_ram" in changed:  # untouched: keep odd values like 1536 MB exactly
             self.meta.ram_mb = self.ram.value() * 1024
+        if "_sleep" in changed:
+            self.meta.sleep_when_empty = state["_sleep"]
         if "_autosave" in changed:
             self.meta.autosave_minutes = int(self.autosave.currentData() or 0)
-        self.meta.save()
-        srv.write_start_scripts(self.meta)
+        try:
+            self.meta.save()
+        except OSError as exc:
+            self.meta.sleep_when_empty = self._loaded["_sleep"]
+            QMessageBox.warning(self, t("Save"), str(exc))
+            return
+        if "_sleep" in changed:
+            if self.key in self.runner.sleepers:
+                self.runner.stop(self.key)
+            elif self.running:
+                self.runner.set_sleep_enabled(self.key, self.meta.sleep_when_empty)
+        if changed != {"_sleep"}:
+            srv.write_start_scripts(self.meta)
         if self.running and "white-list" in changed:
             # a running server keeps its own whitelist switch (and writes it back): change it now
             self.runner.send(self.key, "whitelist on" if state["white-list"] else "whitelist off")
         self._loaded = state
         self._update_save_bar()
         self.on_changed()
-        QMessageBox.information(self, t("Save"), t("Saved.") + ("\n" + t("Restart the server to apply.") if self.running else ""))
+        restart = self.running and changed != {"_sleep"}
+        QMessageBox.information(self, t("Save"), t("Saved.") + ("\n" + t("Restart the server to apply.") if restart else ""))
 
 
 # ===================================================================== world
