@@ -3,6 +3,18 @@
 Each version has an English and a Korean list. The release workflow publishes the section for the
 current version as the GitHub Release notes, and the app shows it as "What's new".
 
+## 1.29.0
+### en
+- Switch between blue Easy mode and purple Advanced mode in app settings. New installations start in Easy mode. Existing settings keep the full Advanced layout.
+- Change game settings, search for compatible plugins or mods and choose a screenshot for each server from Easy mode. Common settings save automatically.
+- Servers created in Easy mode sleep after five minutes without players by default. Change the delay or turn it off. Existing servers keep their settings.
+- Keep Bartizan open while the server sleeps. A Java Edition login attempt starts the server. Reconnect once it is ready. Refreshing the server list won't wake it.
+### ko
+- 앱 설정의 사용 모드에서 파란색 간편 모드와 보라색 고급 모드를 선택할 수 있어요. 처음 설치하면 간편 모드로 시작하고, 기존 설정이 있으면 고급 모드로 시작해요.
+- 간편 모드에서 게임 설정을 바꾸고, 서버에 맞는 플러그인이나 모드를 검색하고, 서버별로 스크린샷을 배경으로 지정할 수 있어요. 자주 쓰는 설정은 자동으로 저장돼요.
+- 간편 모드로 새 서버를 만들면 기본으로 접속자가 5분 동안 없을 때 서버가 절전 상태로 들어가요. 대기 시간을 바꾸거나 절전을 끌 수 있어요. 기존 서버의 설정은 유지돼요.
+- 절전 중에는 Bartizan을 켜 두세요. 자바 에디션에서 접속을 시도하면 서버가 시작돼요. 준비가 끝나면 한 번 더 접속해 주세요. 서버 목록 새로고침만으로는 깨어나지 않아요.
+
 ## 1.28.1
 ### en
 - Fixed: the whitelist turned itself on. Minecraft 26.x treats a missing white-list setting as "on"; new servers now write "off", and existing servers with an empty whitelist are switched back to off once when started.
